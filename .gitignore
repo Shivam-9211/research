@@ -15,3 +15,13 @@ results/
 *.avi
 *.mov
 *.mkv
+first_frame.png
+first_mask.png
+first_overlay.png
+first_foreground.png
+tracking.csv
+tracking.png
+evaluation.csv
+evaluation.json
+run.json
+masks/

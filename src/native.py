@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
+import cv2
 import numpy as np
 
 from .geometry import mask_box
@@ -43,7 +44,6 @@ def propagate(first, frames, mask, config, device):
             visible = (logits[0, 0] > 0).cpu().numpy()
             elapsed = perf_counter() - start
             box = mask_box(visible)
-            import cv2
             frame = cv2.imdecode(np.frombuffer(
                 (root / f"{index:06d}.png").read_bytes(), dtype=np.uint8
             ), cv2.IMREAD_COLOR)

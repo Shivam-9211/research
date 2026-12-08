@@ -2,6 +2,7 @@
 """Inspect videos and run reproducible single-target baseline experiments."""
 
 import argparse
+from contextlib import closing
 from dataclasses import asdict
 import json
 import math
@@ -120,7 +121,7 @@ def run(args, info, frames) -> None:
         "video_info": asdict(info), "duration": info.duration, "config": config,
         "cli_points": args.point, "initial_mask": str(args.init_mask) if args.init_mask else None
     }, indent=2), encoding="utf-8")
-    with FrameOutput(output, info, args.save_masks) as writer:
+    with closing(rows), FrameOutput(output, info, args.save_masks) as writer:
         writer.write(0, first, state="TRACKED", box=box, mask=mask)
         for index, frame, row in rows:
             writer.write(index, frame, **row)
