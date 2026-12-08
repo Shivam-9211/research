@@ -9,7 +9,7 @@ Use Python 3.10 or 3.11 and Git. The model stack pairs PyTorch 2.5.1 with Torchv
 
 ### Windows PowerShell
 
-From the repository root, use these commands for CPU execution.
+From the repository root, use these commands for CPU execution. Substitute `py -3.10` if Python 3.10 is installed.
 
 ```powershell
 py -3.11 -m venv .venv
@@ -39,13 +39,14 @@ For CUDA, use the matching index from the [PyTorch wheel matrix](https://pytorch
 
 ### Google Colab
 
-Run this in a notebook cell and use numeric point prompts. The venv isolates the project from Colab's preinstalled packages. Use a Colab runtime with Python 3.10 or 3.11 and adjust the wheel index for a GPU runtime.
+Run this in a notebook cell and use numeric point prompts. The command creates a Python 3.11 environment independently of Colab's preinstalled Python and packages. Adjust the wheel index for a GPU runtime.
 
 ```bash
 %%bash
 git clone --branch research/sam-similarity-baseline https://github.com/Shivam-9211/research.git
 cd research
-python -m venv .venv
+python -m pip install uv
+uv venv --python 3.11 --seed .venv
 .venv/bin/python -m pip install setuptools wheel
 .venv/bin/python -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
 SAM2_BUILD_CUDA=0 .venv/bin/python -m pip install --no-build-isolation -r requirements-models.txt

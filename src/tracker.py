@@ -38,8 +38,10 @@ def center(box: Box) -> np.ndarray:
 
 
 class Tracker:
-    def __init__(self, reference, initial_box, threshold, margin, lost_after,
-                 max_jump, continuity_frames):
+    def __init__(
+        self, reference: np.ndarray, initial_box: Box, threshold: float,
+        margin: float, lost_after: int, max_jump: float, continuity_frames: int,
+    ):
         self.reference = reference
         self.threshold = threshold
         self.margin = margin

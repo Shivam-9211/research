@@ -1,7 +1,12 @@
 
 """Ultralytics YOLOv8 person-only detection."""
 
+from collections.abc import Iterator
 import math
+
+import numpy as np
+
+from .geometry import Box
 
 
 class PersonDetector:
@@ -16,7 +21,7 @@ class PersonDetector:
         if not self.class_ids:
             raise ValueError("YOLO checkpoint has no person class")
 
-    def __call__(self, frame):
+    def __call__(self, frame: np.ndarray) -> Iterator[tuple[Box, float]]:
         height, width = frame.shape[:2]
         result = self.model.predict(
             frame, classes=self.class_ids, conf=self.confidence, imgsz=self.image_size,

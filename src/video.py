@@ -1,12 +1,14 @@
 
 """Sequential OpenCV decoding with explicit input and output checks."""
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 
 @dataclass(frozen=True)
@@ -22,7 +24,7 @@ class VideoInfo:
 
 
 @contextmanager
-def open_video(path: Path):
+def open_video(path: Path) -> Iterator[tuple[VideoInfo, Iterator[np.ndarray]]]:
     if not path.is_file():
         raise ValueError(f"Video file does not exist: {path}")
     capture = cv2.VideoCapture(str(path))
@@ -37,7 +39,7 @@ def open_video(path: Path):
         height, width = first.shape[:2]
         info = VideoInfo(fps, width, height, int(count) if isfinite(count) and count > 0 else None)
 
-        def frames():
+        def frames() -> Iterator[np.ndarray]:
             frame, decoded = first, 0
             while frame is not None:
                 if frame.shape[:2] != (height, width):
@@ -58,7 +60,7 @@ def open_video(path: Path):
         capture.release()
 
 
-def save_image(path: Path, image) -> None:
+def save_image(path: Path, image: np.ndarray) -> None:
     # imencode plus pathlib also handles non-ASCII Windows paths.
     ok, encoded = cv2.imencode(path.suffix, image)
     if not ok:
