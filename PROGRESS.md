@@ -1,4 +1,4 @@
 
 # Project progress
 
-Milestones 1 and 2 add sequential video decoding, metadata, pinned core and model requirements, SAM 2.1 point prompting, interactive refinement, and lossless PNG artifacts. The repository began with only a README and a locally staged YOLO checkpoint. No detector source was present in Git history. See the next milestones for the runnable CLI and test results.
+Milestones 1–3 implement video decoding and metadata, SAM 2.1 target selection with lossless PNG artifacts, and normalized 512-dimensional ImageNet ResNet-18 features. Masked and unmasked crops use the same pretrained transform. The next milestone wires the models into the CLI and per-frame tracking. No detector source was present in the initial checkout or its history.
