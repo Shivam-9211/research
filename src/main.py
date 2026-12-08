@@ -83,14 +83,25 @@ def run(args, info, frames) -> None:
     if device == "cuda":
         torch.backends.cudnn.benchmark = False
     first = next(frames)
-    segmenter = Segmenter(config["sam_config"], Path(config["sam_checkpoint"]), device)
-    mask = select(first, segmenter, args.point)
+    if args.init_mask is None or args.baseline == "B":
+        segmenter = Segmenter(config["sam_config"], Path(config["sam_checkpoint"]), device)
+    else:
+        segmenter = None
+    if args.init_mask is None:
+        mask = select(first, segmenter, args.point)
+    else:
+        from .evaluate import read_mask
+
+        mask = read_mask(args.init_mask)
+        if mask.shape != first.shape[:2] or not mask.any():
+            raise ValueError("Initial mask must match the frame resolution and contain foreground")
     box = mask_box(mask)
     output = args.output
     if args.baseline == "C":
         from .native import propagate
 
         del segmenter
+        config["scratch_directory"] = str(output.resolve())
         rows = propagate(first, frames, mask, config, device)
     else:
         features = Features(device)
@@ -107,7 +118,7 @@ def run(args, info, frames) -> None:
     (output / "run.json").write_text(json.dumps({
         "video": str(args.video), "baseline": args.baseline, "device": device,
         "video_info": asdict(info), "duration": info.duration, "config": config,
-        "cli_points": args.point
+        "cli_points": args.point, "initial_mask": str(args.init_mask) if args.init_mask else None
     }, indent=2), encoding="utf-8")
     with FrameOutput(output, info, args.save_masks) as writer:
         writer.write(0, first, state="TRACKED", box=box, mask=mask)
@@ -128,7 +139,9 @@ def main(argv=None):
     track.add_argument("--config", type=Path, default=Path("configs/default.yaml"))
     track.add_argument("--output", type=Path, required=True, help="New run directory under results")
     track.add_argument("--device", choices=("cpu", "cuda", "auto"))
-    track.add_argument("--point", type=prompt, action="append", help="Repeat for headless X,Y,LABEL prompts")
+    initialization = track.add_mutually_exclusive_group()
+    initialization.add_argument("--init-mask", type=Path, help="Reuse a confirmed first-frame mask")
+    initialization.add_argument("--point", type=prompt, action="append", help="Repeat for headless X,Y,LABEL prompts")
     track.add_argument("--save-masks", action="store_true", help="Save accepted masks for mask IoU")
     args = parser.parse_args(argv)
     try:
@@ -146,3 +159,4 @@ def main(argv=None):
 
 if __name__ == "__main__":
     main()
+
