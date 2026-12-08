@@ -1,0 +1,12 @@
+
+device: auto
+yolo_weights: yolov8n.pt
+yolo_confidence: 0.25
+yolo_image_size: 640
+sam_config: configs/sam2.1/sam2.1_hiera_t.yaml
+sam_checkpoint: models/sam2.1_hiera_tiny.pt
+acceptance_threshold: 0.75
+ambiguity_margin: 0.05
+lost_after: 3
+max_center_jump_fraction: 0.25
+continuity_frames: 5
