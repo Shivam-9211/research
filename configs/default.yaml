@@ -2,7 +2,7 @@
 device: auto
 yolo_weights: yolov8n.pt
 yolo_confidence: 0.25
-yolo_image_size: 640
+yolo_image_size: 1280
 sam_config: configs/sam2.1/sam2.1_hiera_t.yaml
 sam_checkpoint: models/sam2.1_hiera_tiny.pt
 acceptance_threshold: 0.75
@@ -10,3 +10,30 @@ ambiguity_margin: 0.05
 lost_after: 3
 max_center_jump_fraction: 0.25
 continuity_frames: 5
+
+multi_person:
+  min_mask_area: 16
+  confirm_frames: 2
+  confirm_high_conf: 0.55
+  tentative_max_missed: 2
+  dup_mask_iou_thresh: 0.35
+  dup_containment_thresh: 0.65
+  dup_box_iou_thresh: 0.50
+  w_iou: 0.45
+  w_app: 0.35
+  w_motion: 0.20
+  min_association_score: 0.35
+  min_iou_gate: 0.10
+  motion_sigma: 0.60
+  ema_alpha: 0.10
+  occlusion_overlap_thresh: 0.20
+  occlusion_patience: 15
+  sam_only_patience: 3
+  reseed_iou_threshold: 0.30
+  reid_threshold: 0.78
+  reenter_min_missed: 2
+  max_lost_frames: 30
+  exit_border_px: 15
+  exit_border_frames: 3
+  sam_history_window: 20
+  frame_cache_size: 4

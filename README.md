@@ -1,7 +1,8 @@
-
 # SAM 2 person tracking research
 
-Track a manually selected person in one prerecorded video with consenting participants or an authorized research dataset. The output uses the video-local ID 1. The experiments compare bounding-box appearance, foreground appearance, and native SAM 2.1 mask propagation.
+Track persons in prerecorded video or chronological frame sequences with YOLOv8 detection, SAM 2.1 segmentation/propagation, and ResNet-18 appearance similarity.
+
+The repository preserves the three single-person baselines (`A`: bounding-box appearance, `B`: SAM foreground appearance, `C`: native SAM 2.1 mask propagation) and implements continuous multi-person tracking (`track-multi`), MOTSChallenge evaluation (`--multi`), association tuning (`src.tune`), and CPU-feasible SAM 2.1 Tiny fine-tuning + 3-way comparison (`src.finetune`) (**100% complete** across single-person baselines and Milestones M1–M5).
 
 ## Installation
 
@@ -9,7 +10,7 @@ Use Python 3.10 or 3.11 and Git. The model stack pairs PyTorch 2.5.1 with Torchv
 
 ### Windows PowerShell
 
-From the repository root, use these commands for CPU execution. Substitute `py -3.10` if Python 3.10 is installed.
+From the repository root, use these commands for CPU execution (verified on Python 3.10.11 with `torch==2.5.1+cpu`, `torchvision==0.20.1+cpu`, `ultralytics==8.3.95`, `scipy==1.15.3`). Substitute `py -3.10` if Python 3.10 is installed.
 
 ```powershell
 py -3.11 -m venv .venv
@@ -60,6 +61,28 @@ The SAM 2.1 Tiny weight file pairs with the bundled `configs/sam2.1/sam2.1_hiera
 
 ## Run the experiments
 
+### Continuous multi-person tracking, evaluation, tuning & fine-tuning (`track-multi`, `--multi`, `src.tune`, `src.finetune`)
+
+Run `track-multi` on a video file or chronological JPEG directory (such as MOTSChallenge `0005`), writing `annotated.mp4`, 17-column `tracking.csv`, `tracking.json`, 16-bit `masks/{frame_index:06d}.png` (with `--save-masks`), `run.json`, and 3-panel `tracking.png`, then evaluate with `--multi` to produce `evaluation.csv` and `evaluation.json`:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.main track-multi data\raw\MOTSChallenge\train\images\0005 --config results\tuning\best_config.yaml --sam-checkpoint models\sam2.1_hiera_tiny_mots_finetuned.pt --start-frame 0 --max-frames 30 --input-fps 14 --output results\smoke_m2 --save-masks --preview
+.\.venv\Scripts\python.exe -m src.evaluate results\smoke_m2 data\raw\MOTSChallenge\train\instances_txt\0005.txt --multi --seq 0005 --start-frame 0 --max-frames 30 --iou-threshold 0.5
+```
+
+`--input-fps` sets the frame rate for image-directory inputs (e.g., `14` FPS for MOTSChallenge sequence `0005`) and is ignored for video files so original container FPS metadata is preserved. `--preview` opens a resizable OpenCV preview window (`Q`, `Esc`, or closing the window closes the preview safely while continuing to save `annotated.mp4`). Reusing an `--output` directory cleans stale run artifacts and `masks/*.png` automatically.
+
+Run M4 association/detector hyperparameter tuning (cached replay on `0005`/`0002` train clips followed by end-to-end validation on `0009`) and CPU-feasible SAM 2.1 Tiny fine-tuning + 3-way comparison (`0009` validation and held-out `0011`):
+
+```powershell
+.\.venv\Scripts\python.exe -m src.tune --config configs\default.yaml --mots-root data\raw\MOTSChallenge --train-clips "0005:0:30,0005:100:30,0002:0:20" --val-seq 0009 --val-start-frame 0 --val-max-frames 30 --top-k 3 --device cpu --output results\tuning
+.\.venv\Scripts\python.exe -m src.finetune --config configs\default.yaml --tuned-config results\tuning\best_config.yaml --mots-root data\raw\MOTSChallenge --epochs 2 --window-len 4 --max-instances 2 --train-windows-0005 6 --train-windows-0002 2 --val-windows-0009 3 --eval-start-frame 0 --eval-max-frames 30 --device cpu
+```
+
+`src.tune` writes `results/tuning/best_config.yaml` and `results/tuning/tuning_results.json`. `src.finetune` saves `models/sam2.1_hiera_tiny_mots_finetuned.pt`, `results/finetune/finetune_history.json`, and `results/comparison/comparison_summary.json` (use `--skip-comparison` to train only or `--compare-only` to re-run the 3-way comparison).
+
+### Single-person baselines (`A`, `B`, `C`)
+
 Put your clip under `data/raw/`. The coordinates in this example must be adjusted to the target in your clip. Each run needs a new output directory under `results/`.
 
 ```text
@@ -74,13 +97,15 @@ For a graphical session, omit `--point`. Left click adds foreground, right click
 
 A uses unmasked YOLO crops after frame zero. B uses SAM-refined foreground crops prompted by YOLO boxes. C propagates the shared mask through SAM's native video predictor. Frame zero uses the same mask-derived rectangle for all three. A and B keep the initial ResNet embedding in `reference.npy`. C skips appearance scoring and uses the model's visible-mask prediction.
 
-Outputs include `annotated.mp4`, `tracking.csv`, `tracking.png`, run configuration, and first-frame assets. `--save-masks` writes accepted masks as zero-padded frame-indexed PNGs for B and C. A can provide localization but has no per-frame segmentation after initialization. Keep videos, artifacts, masks, and appearance vectors local under the ignored folders.
+Outputs include `annotated.mp4`, `tracking.csv`, `tracking.png`, run configuration, and first-frame assets. `--save-masks` writes accepted masks as zero-padded frame-indexed PNGs for B and C. A can provide localization but has no per-frame segmentation after initialization. Keep videos, artifacts, masks, and appearance vectors local under the ignored folders (`data/`, `models/`, `results/`).
 
-See [methodology](docs/methodology.md) for the annotation format and metric definitions and [progress](PROGRESS.md) for verification.
+See [methodology](docs/methodology.md) for the annotation format and metric definitions, [architecture](docs/architecture.md) for module contracts, and [progress](PROGRESS.md) for verification status.
 
 ## Lightweight tests
 
-```text
-python -m pip install -r requirements.txt
-python -m pytest -q
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pytest -q
 ```
+
+The checkpoint-free suite runs **`58 passed, 14 warnings`** tests (`12` single-person baseline tests in `tests/test_core.py` and `tests/test_smoke.py`, `11` M1 multi-person association/lifecycle tests in `tests/test_multi_tracker.py`, `6` M2 streaming SAM runner/output/CLI smoke tests in `tests/test_multi_smoke.py`, `7` M3 MOTSChallenge adapter/evaluator tests in `tests/test_mots_and_metrics.py`, `6` M5 black-box acceptance cases across `4` test functions in `tests/test_acceptance_multi.py`, `5` M4 tuning/fine-tuning tests in `tests/test_finetune_smoke.py`, and `11` review regression tests in `tests/test_review_regressions.py`).

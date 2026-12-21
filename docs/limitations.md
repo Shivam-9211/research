@@ -1,7 +1,14 @@
 
 # Limitations
 
-- Native propagation stages numbered JPEGs for Meta's frame loader and original decoded PNGs for overlays. It loads the SAM video tensor into system memory at roughly 12 MiB per frame, plus model state. Use short clips on a 16 GB machine.
-- Appearance descriptors depend on clothing, pose, illumination, the training domain, and crop quality. Fixed references can miss a returning target or accept a similar-looking candidate.
-- MP4 output is silent and uses OpenCV's MP4V codec. Metadata-based timing assumes constant frame rate. Some codecs report inaccurate frame counts, and partial decode detection depends on the reported count.
-- Large model files and input videos are external to the repository. CPU inference may be slow, while CUDA availability and memory depend on the installed PyTorch build and hardware.
+## Single-person baselines & I/O
+- Native propagation (`C`) stages numbered JPEGs for Meta's frame loader and original decoded PNGs for overlays, loading the SAM video tensor into system memory at roughly 12 MiB per frame plus model state; use short clips on a 16 GiB machine.
+- Appearance descriptors (ResNet-18 512-D vectors) depend on clothing, pose, illumination, the training domain, and crop quality. Fixed or EMA references can miss a returning target or confuse similar-looking pedestrians during long occlusions or crowd crossings.
+- MP4 output (`annotated.mp4`) is silent and uses OpenCV's `mp4v` codec. Metadata-based timing assumes constant frame rate; some codecs report inaccurate frame counts, and partial decode detection depends on the reported count.
+- Large model checkpoints (`models/*.pt`, `yolov8n.pt`) and datasets (`data/raw/`) are external to the repository and Git-ignored.
+
+## Multi-person tracking, CPU runtime & fine-tuning scope
+- **CPU-only throughput & short-clip evaluation**: All local verification ran on Windows CPU-only (`12` CPU threads, `15.68 GiB` total RAM, `torch==2.5.1+cpu`, `cuda_available=False`). Multi-person CPU inference measured `0.0812` FPS (`12.32 s/frame`) on `640x480` (`0005`), `0.0377–0.0414` FPS (`~24.1–26.5 s/frame`) on `1920x1080` at `640px` YOLO, and `0.0291–0.0445` FPS (`~22.5–34.4 s/frame`) at `1280px` YOLO (`0009` sped up because false-positive tracks fell `45 -> 12`; `0011` slowed because SAM propagated more recovered true-positive tracks sequentially on CPU).
+- **Remaining small/crowded pedestrian misses (`YOLOv8n`)**: Raising `yolo_image_size` from `640` to `1280` lifted held-out `0011` recall from `0.6474` to **`0.8262`** (`FN: 140 -> 69`, `HOTA: 0.7024 -> 0.7600`, `IDF1: 0.7817 -> 0.8820`), while introducing modest precision/IDSW trade-offs (`Prec: 0.9961 -> 0.9647`, `IDSW: 0 -> 3`). Remaining misses (`17.4%` FN and `2` undetected new GT tracks on `0011`, plus `39.6%` raw FN on `0005` `480p` at `1280px`) reflect `yolov8n.pt` model capacity limits rather than association or SAM propagation.
+- **Short-clip association tuning sensitivity**: In `src/tune.py`, lowering `yolo_confidence` from `0.25` to `0.20` and `sam_only_patience` from `3` to `2` improved cached train-clip replay (`0005`/`0002`, `HOTA: 0.5754 -> 0.5857`) but degraded end-to-end validation on `0009` (`HOTA: 0.7358 -> 0.6995`, `IDF1: 0.8636 -> 0.8109`, `IDSW: 4 -> 5`). Full-sequence tuning on GPU with larger validation coverage is needed before altering defaults.
+- **Unexercised runtime paths**: CUDA GPU execution (`cuda_available=False` locally), interactive OpenCV GUI point-clicking, WSL2, and Google Colab workflows were not executed locally (the test suite exercises CLI, runner, tuning, and fine-tuning contracts via checkpoint-free doubles and CPU model runs).

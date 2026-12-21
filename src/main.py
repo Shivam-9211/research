@@ -16,9 +16,17 @@ import yaml
 from .detector import PersonDetector
 from .features import Features
 from .geometry import crop, mask_box
+from .multi_sam import FrameSource, MultiPersonSAMRunner
 from .segment import Segmenter
 from .selection import save_selection, select
-from .tracking_output import FrameOutput, plot_tracking
+from .tracking_output import (
+    FrameOutput,
+    MultiFrameOutput,
+    PreviewWindow,
+    clean_run_directory,
+    plot_multi_tracking,
+    plot_tracking,
+)
 from .tracker import Candidate, Tracker
 from .video import open_video
 
@@ -128,6 +136,115 @@ def run(args, info, frames) -> None:
     plot_tracking(output)
 
 
+def _resolve_device(requested: str | None, config: dict) -> str:
+    import torch
+
+    device = requested or config.get("device", "auto")
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    if device == "cuda" and not torch.cuda.is_available():
+        raise ValueError("CUDA requested but unavailable in this PyTorch installation")
+    return device
+
+
+def run_multi(args) -> None:
+    import torch
+
+    loaded_cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    if loaded_cfg is None:
+        config: dict = {}
+    elif isinstance(loaded_cfg, dict):
+        config = loaded_cfg
+    else:
+        raise ValueError(f"Expected YAML mapping in config {args.config}")
+
+    if not math.isfinite(args.input_fps) or args.input_fps <= 0:
+        raise ValueError(f"--input-fps must be finite and > 0, got {args.input_fps}")
+
+    device = _resolve_device(args.device, config)
+    torch.manual_seed(0)
+    np.random.seed(0)
+    if device == "cuda":
+        torch.backends.cudnn.benchmark = False
+
+    output = args.output
+    output.mkdir(parents=True, exist_ok=True)
+    clean_run_directory(output)
+    processed_frames = 0
+    input_fps_source = "cli_input_fps" if args.input_path.is_dir() else "video_metadata"
+
+    with FrameSource(
+        args.input_path,
+        start_frame=args.start_frame,
+        max_frames=args.max_frames,
+        default_fps=args.input_fps,
+    ) as source:
+        info = source.info
+        runner = MultiPersonSAMRunner(
+            config,
+            device,
+            video_info=info,
+            sam_checkpoint=args.sam_checkpoint,
+            seekable_paths=source.frame_paths,
+        )
+        preview = (
+            PreviewWindow(
+                "Multi-Person Tracking Preview (Q/Esc to close)",
+                info.width,
+                info.height,
+            )
+            if args.preview
+            else None
+        )
+        try:
+            with MultiFrameOutput(output, info, args.save_masks) as writer:
+                for frame_idx, timestamp, bgr_frame in source:
+                    start = perf_counter()
+                    directive = runner.process_frame(frame_idx, bgr_frame)
+                    elapsed = perf_counter() - start
+                    annotated = writer.write(
+                        frame_idx,
+                        bgr_frame,
+                        directive.emitted_tracks,
+                        timestamp=timestamp,
+                        processing_time=elapsed,
+                        total_ids=runner.tracker.total_assigned_ids,
+                    )
+                    if preview is not None and preview.active:
+                        preview.show(annotated)
+                    processed_frames += 1
+        finally:
+            if preview is not None:
+                preview.close()
+
+        (output / "run.json").write_text(
+            json.dumps(
+                {
+                    "input_path": str(args.input_path),
+                    "mode": "track-multi",
+                    "device": device,
+                    "start_frame": args.start_frame,
+                    "max_frames": args.max_frames,
+                    "input_fps_source": input_fps_source,
+                    "preview": bool(args.preview),
+                    "sam_checkpoint": (
+                        str(args.sam_checkpoint)
+                        if args.sam_checkpoint is not None
+                        else config.get("sam_checkpoint")
+                    ),
+                    "video_info": {**asdict(info), "duration": info.duration},
+                    "frames_processed": processed_frames,
+                    "total_assigned_ids": runner.tracker.total_assigned_ids,
+                    "config": config,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+    plot_multi_tracking(output)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -144,17 +261,40 @@ def main(argv=None):
     initialization.add_argument("--init-mask", type=Path, help="Reuse a confirmed first-frame mask")
     initialization.add_argument("--point", type=prompt, action="append", help="Repeat for headless X,Y,LABEL prompts")
     track.add_argument("--save-masks", action="store_true", help="Save accepted masks for mask IoU")
+    track_multi = commands.add_parser("track-multi", help="Run continuous multi-person tracking")
+    track_multi.add_argument("input_path", type=Path, help="Video file or JPEG frame directory")
+    track_multi.add_argument("--output", type=Path, required=True, help="Output run directory")
+    track_multi.add_argument("--config", type=Path, default=Path("configs/default.yaml"))
+    track_multi.add_argument("--device", choices=("cpu", "cuda", "auto"))
+    track_multi.add_argument("--sam-checkpoint", type=Path, default=None)
+    track_multi.add_argument("--start-frame", type=int, default=0)
+    track_multi.add_argument("--max-frames", type=int, default=None)
+    track_multi.add_argument(
+        "--input-fps",
+        type=float,
+        default=30.0,
+        help="Frame rate for image-directory inputs (ignored for video files; e.g., 14 for MOTSChallenge 0005)",
+    )
+    track_multi.add_argument(
+        "--preview",
+        action="store_true",
+        help="Open a resizable live-preview window during tracking (Q or Esc closes preview safely)",
+    )
+    track_multi.add_argument("--save-masks", action="store_true", help="Save 16-bit instance PNGs")
     args = parser.parse_args(argv)
     try:
-        with open_video(args.video) as (info, frames):
-            if args.command == "inspect":
-                report = {**asdict(info), "duration": info.duration}
-                if args.verify:
-                    report["decoded_frames"] = sum(1 for _ in frames)
-                print(json.dumps(report, indent=2))
-            else:
-                run(args, info, frames)
-    except (ValueError, OSError, ImportError, cv2.error, yaml.YAMLError) as exc:
+        if args.command == "track-multi":
+            run_multi(args)
+        else:
+            with open_video(args.video) as (info, frames):
+                if args.command == "inspect":
+                    report = {**asdict(info), "duration": info.duration}
+                    if args.verify:
+                        report["decoded_frames"] = sum(1 for _ in frames)
+                    print(json.dumps(report, indent=2))
+                else:
+                    run(args, info, frames)
+    except (ValueError, OSError, ImportError, RuntimeError, cv2.error, yaml.YAMLError) as exc:
         parser.exit(1, f"Error: {exc}\n")
 
 

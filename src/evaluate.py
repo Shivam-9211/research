@@ -93,19 +93,47 @@ def summarize(rows: pd.DataFrame) -> dict:
                 ))
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("ground_truth", type=Path)
     parser.add_argument("--iou-threshold", type=float, default=0.5)
-    args = parser.parse_args()
+    parser.add_argument("--multi", action="store_true",
+                        help="Evaluate multi-person tracking & segmentation outputs.")
+    parser.add_argument("--seq", type=str, default=None,
+                        help="MOTS sequence ID (e.g., 0005, 0002, 0009, 0011) for --multi.")
+    parser.add_argument("--start-frame", type=int, default=0,
+                        help="0-based start frame offset for --multi.")
+    parser.add_argument("--max-frames", type=int, default=None,
+                        help="Maximum frames to evaluate for --multi.")
+    parser.add_argument("--source", choices=["png", "rle"], default="png",
+                        help="MOTS ground-truth source format when loading sequence directories.")
+    args = parser.parse_args(argv)
     if not 0 < args.iou_threshold <= 1:
         parser.error("IoU threshold must be in (0, 1]")
     try:
-        rows = evaluate(args.run_dir, args.ground_truth, args.iou_threshold)
-        report = {"all": summarize(rows), "by_occlusion": {
-            name: summarize(group) for name, group in rows.groupby("occlusion")
-        }}
+        if args.multi:
+            from .metrics_multi import evaluate_multi
+            from .mots_dataset import load_mots_ground_truth
+
+            dataset = load_mots_ground_truth(
+                args.ground_truth,
+                seq=args.seq,
+                start_frame=args.start_frame,
+                max_frames=args.max_frames,
+                source=args.source,
+            )
+            report, rows = evaluate_multi(
+                args.run_dir,
+                dataset,
+                iou_threshold=args.iou_threshold,
+                return_frames=True,
+            )
+        else:
+            rows = evaluate(args.run_dir, args.ground_truth, args.iou_threshold)
+            report = {"all": summarize(rows), "by_occlusion": {
+                name: summarize(group) for name, group in rows.groupby("occlusion")
+            }}
         rows.to_csv(args.run_dir / "evaluation.csv", index=False)
         content = json.dumps(report, indent=2)
         (args.run_dir / "evaluation.json").write_text(content, encoding="utf-8")
