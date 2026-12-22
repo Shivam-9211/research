@@ -6,7 +6,14 @@ The repository preserves the three single-person baselines (`A`: bounding-box ap
 
 ## Installation
 
-Use Python 3.10 or 3.11 and Git. The model stack pairs PyTorch 2.5.1 with Torchvision 0.20.1 and pins Meta SAM 2 to a specific upstream revision. Install the matching PyTorch wheels first so SAM's build can reuse them. The optional SAM CUDA extension is disabled, and the predictors disable extension-dependent mask postprocessing.
+Use Python 3.10 or 3.11 and Git. Clone the repository and run the platform-specific installation commands from its root.
+
+```bash
+git clone https://github.com/Shivam-9211/research.git
+cd research
+```
+
+The model stack pairs PyTorch 2.5.1 with Torchvision 0.20.1 and pins Meta SAM 2 to a specific upstream revision. Install the matching PyTorch wheels first so SAM's build can reuse them. The optional SAM CUDA extension is disabled, and the predictors disable extension-dependent mask postprocessing.
 
 ### Windows PowerShell
 
@@ -44,7 +51,7 @@ Run this in a notebook cell and use numeric point prompts. The command creates a
 
 ```bash
 %%bash
-git clone --branch research/sam-similarity-baseline https://github.com/Shivam-9211/research.git
+git clone https://github.com/Shivam-9211/research.git
 cd research
 python -m pip install uv
 uv venv --python 3.11 --seed .venv
@@ -66,9 +73,11 @@ The SAM 2.1 Tiny weight file pairs with the bundled `configs/sam2.1/sam2.1_hiera
 Run `track-multi` on a video file or chronological JPEG directory (such as MOTSChallenge `0005`), writing `annotated.mp4`, 17-column `tracking.csv`, `tracking.json`, 16-bit `masks/{frame_index:06d}.png` (with `--save-masks`), `run.json`, and 3-panel `tracking.png`, then evaluate with `--multi` to produce `evaluation.csv` and `evaluation.json`:
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.main track-multi data\raw\MOTSChallenge\train\images\0005 --config results\tuning\best_config.yaml --sam-checkpoint models\sam2.1_hiera_tiny_mots_finetuned.pt --start-frame 0 --max-frames 30 --input-fps 14 --output results\smoke_m2 --save-masks --preview
+.\.venv\Scripts\python.exe -m src.main track-multi data\raw\MOTSChallenge\train\images\0005 --config configs\default.yaml --start-frame 0 --max-frames 30 --input-fps 14 --output results\smoke_m2 --save-masks --preview
 .\.venv\Scripts\python.exe -m src.evaluate results\smoke_m2 data\raw\MOTSChallenge\train\instances_txt\0005.txt --multi --seq 0005 --start-frame 0 --max-frames 30 --iou-threshold 0.5
 ```
+
+See [dataset setup](docs/dataset_setup.md) for downloading and preparing MOTSChallenge. The example uses the base checkpoint from installation. After tuning and fine-tuning, pass `--config results/tuning/best_config.yaml --sam-checkpoint models/sam2.1_hiera_tiny_mots_finetuned.pt` to use the generated artifacts.
 
 `--input-fps` sets the frame rate for image-directory inputs (e.g., `14` FPS for MOTSChallenge sequence `0005`) and is ignored for video files so original container FPS metadata is preserved. `--preview` opens a resizable OpenCV preview window (`Q`, `Esc`, or closing the window closes the preview safely while continuing to save `annotated.mp4`). Reusing an `--output` directory cleans stale run artifacts and `masks/*.png` automatically.
 
@@ -101,11 +110,16 @@ Outputs include `annotated.mp4`, `tracking.csv`, `tracking.png`, run configurati
 
 See [methodology](docs/methodology.md) for the annotation format and metric definitions, [architecture](docs/architecture.md) for module contracts, and [progress](PROGRESS.md) for verification status.
 
-## Lightweight tests
+## Tests
+
+The suite requires PyTorch for checkpoint-free model doubles. Install the CPU wheel and common dependencies if you only want to run tests.
 
 ```powershell
+.\.venv\Scripts\python.exe -m pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-The checkpoint-free suite runs **`58 passed, 14 warnings`** tests (`12` single-person baseline tests in `tests/test_core.py` and `tests/test_smoke.py`, `11` M1 multi-person association/lifecycle tests in `tests/test_multi_tracker.py`, `6` M2 streaming SAM runner/output/CLI smoke tests in `tests/test_multi_smoke.py`, `7` M3 MOTSChallenge adapter/evaluator tests in `tests/test_mots_and_metrics.py`, `6` M5 black-box acceptance cases across `4` test functions in `tests/test_acceptance_multi.py`, `5` M4 tuning/fine-tuning tests in `tests/test_finetune_smoke.py`, and `11` review regression tests in `tests/test_review_regressions.py`).
+Most tests use synthetic inputs and model doubles without downloading model checkpoints. Two dataset integration tests run automatically when `data/raw/MOTSChallenge` is present and otherwise skip. The tests cover the three single-person baselines, multi-person association and lifecycle, the streaming SAM runner and CLI, MOTSChallenge loading and evaluation, tuning, fine-tuning, and review regressions.
+
+To check Python syntax as well, run `python -m compileall -q src tests` using the same Python environment.

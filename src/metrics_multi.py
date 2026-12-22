@@ -30,6 +30,8 @@ def _mask_iou_cropped(
     area_b: int,
 ) -> float:
     """Exact mask IoU using precomputed non-ignored areas and tight boxes."""
+    if mask_a.shape != mask_b.shape:
+        raise ValueError("Prediction and ground-truth masks must share a resolution")
     if area_a == 0 or area_b == 0 or box_a is None or box_b is None:
         return 0.0
     ix1 = max(box_a[0], box_b[0])

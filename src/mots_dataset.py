@@ -140,7 +140,7 @@ def load_mots_png(path: Path) -> tuple[dict[int, np.ndarray], np.ndarray]:
     if not path.is_file():
         raise FileNotFoundError(f"MOTS PNG not found: {path}")
     raw = cv2.imdecode(np.frombuffer(path.read_bytes(), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
-    if raw is None or raw.ndim != 2:
+    if raw is None or raw.ndim != 2 or raw.dtype != np.uint16:
         raise ValueError(f"Invalid 16-bit MOTS PNG: {path}")
 
     ignore_mask = raw == IGNORE_PIXEL_VALUE

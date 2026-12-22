@@ -25,3 +25,22 @@ evaluation.csv
 evaluation.json
 run.json
 masks/
+# Additional local environments, model and dataset artifacts
+venv/
+.venv*/
+*.ckpt
+*.safetensors
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+
+# Generated reports and credentials
+tracking.json
+tuning_results.json
+finetune_history.json
+comparison_summary.json
+*.pem
+*.key
+*.p12
+credentials.json

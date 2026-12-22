@@ -284,7 +284,8 @@ class MultiFrameOutput:
                 json.dumps(payload, indent=2), encoding="utf-8"
             )
         finally:
-            return bool(self.resources.__exit__(*args))
+            suppressed = self.resources.__exit__(*args)
+        return bool(suppressed)
 
     def write(
         self,
@@ -295,7 +296,7 @@ class MultiFrameOutput:
         timestamp: float | None = None,
         processing_time: float | None = None,
         total_ids: int | None = None,
-    ) -> None:
+    ) -> np.ndarray:
         ts = (
             float(timestamp)
             if timestamp is not None

@@ -423,3 +423,29 @@ def test_finetune_scan_windows_uses_actual_jpeg_stems(tmp_path):
     assert len(wins) >= 1
     assert wins[0].has_occlusion is True
     assert wins[0].instance_ids == (2001,)
+
+
+def test_multi_output_reports_tracking_json_write_failure(tmp_path):
+    info = VideoInfo(fps=10.0, width=32, height=24, frame_count=1)
+    with pytest.raises(OSError):
+        with MultiFrameOutput(tmp_path, info):
+            (tmp_path / "tracking.json").mkdir()
+
+
+def test_multi_evaluation_rejects_mismatched_mask_resolution():
+    from src.metrics_multi import _mask_iou_cropped
+
+    gt = np.ones((20, 20), dtype=bool)
+    pred = np.ones((10, 10), dtype=bool)
+    with pytest.raises(ValueError, match="resolution"):
+        _mask_iou_cropped(gt, (0, 0, 20, 20), 400,
+                          pred, (0, 0, 10, 10), 100)
+
+
+def test_mots_png_rejects_8bit_instance_map(tmp_path):
+    from src.mots_dataset import load_mots_png
+
+    path = tmp_path / "invalid.png"
+    assert cv2.imwrite(str(path), np.zeros((20, 20), dtype=np.uint8))
+    with pytest.raises(ValueError, match="16-bit"):
+        load_mots_png(path)
