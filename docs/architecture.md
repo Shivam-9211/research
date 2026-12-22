@@ -1,54 +1,57 @@
 # Architecture
 
-## Existing single-person baseline pipeline (preserved)
+Updated 22 December 2026 (`research/sam31-vit-kalman`).
 
-`src.main` streams OpenCV frames through the common initialization and an experiment runner (`A`, `B`, `C`). The `src.detector` (YOLOv8 person-only) and `src.segment` (SAM 2.1 image predictor) modules adapt the external models. `src.features` applies Torchvision ResNet-18 preprocessing and L2 normalization (`512`-D unit vectors). `src.tracker` receives candidate embeddings and returns single-target state and score observations. `src.native` instead drives the SAM 2.1 video predictor using the confirmed first-frame mask. Single-person runners share `src.tracking_output` (`FrameOutput`, `plot_tracking`) for CSV, video, and plot output. `src.evaluate` consumes per-frame annotations and recorded outputs independently of model inference.
+This repository houses **two strictly isolated pipelines**:
+1. **New Research Architecture (`research/sam31-vit-kalman`)**: SAM 3.1 (`"person"` + Object Multiplex) + ViT-B/16 (`768`-D) + per-person 8-state Kalman filter + occlusion-adaptive Hungarian association + Ablations A–E (`src/kalman_filter.py`, `src/vit_features.py`, `src/sam31_backend.py`, `src/sam31_tracker.py`).
+2. **Legacy Baseline (`main`) — Preserved Intact**: YOLOv8n + SAM 2.1 Tiny + ResNet-18 (`512`-D) single-person (`A`, `B`, `C`) and multi-person (`track-multi`, `src.tune`, `src.finetune`) modules.
 
-## Multi-person modules (Implemented: M1, M2, M3 & M4)
+AST and clean-subprocess runtime tests (`tests/test_sam31_integration.py`) enforce **zero imports** from `ultralytics`, `sam2`, `src.detector`, `src.features`, `src.segment`, `src.native`, or `src.multi_sam` across all new research modules.
 
-### M1 — Multi-person association & lifecycle (`src/multi_association.py`, `src/multi_tracker.py`, `configs/default.yaml`)
+---
 
-- **`src/multi_association.py`**:
-  - Lightweight views `TrackQuery`, `DetectionQuery`, `PairAffinity`, `Stage1Match`/`Stage1Result`, and `Stage2Match`/`Stage2Result`.
-  - Spatial overlap and duplicate metrics: `mask_containment`, `compute_mask_or_box_iou` (Mask IoU when both masks are non-empty, else Box IoU), and `is_duplicate_detection` (decides strictly by Mask IoU and containment when both masks are non-empty, falling back to Box IoU only when either mask is absent/empty).
-  - Appearance & motion scoring: `compute_appearance_similarity` (`max` cosine similarity against EMA and anchor embeddings) and `compute_motion_consistency` (alpha-beta predicted center Gaussian affinity with hard continuity jump gating). When appearance is unavailable (`raw_cos is None`), Stage-1 affinity renormalizes `w_iou` and `w_motion` over `(w_iou + w_motion)`.
-  - 1-to-1 assignment: `linear_assignment` using `scipy.optimize.linear_sum_assignment` with a pure-NumPy Jonker-Volgenant/Munkres fallback (`_hungarian_numpy`), filtering infeasible pairs (`cost >= MAX_VALID_COST`).
-  - `associate_stage1` (weighted Mask/Box IoU, appearance, and motion affinity for active tracks) and `associate_stage2` (appearance + relaxed `1.5x` continuity motion matching with per-detection `ambiguity_margin` checks for `LOST` + exited candidates).
-- **`src/multi_tracker.py`**:
-  - `TrackingState` string enum: `NEW`, `TRACKED`, `OCCLUDED`, `LOST`, `REENTERED`, `EXITED`.
-  - `MultiTrackerConfig`: loads preserved top-level keys (`acceptance_threshold`, `ambiguity_margin`, `lost_after`, `max_center_jump_fraction`, `continuity_frames`) and the `multi_person:` section from `configs/default.yaml` safely via `from_dict` (supporting partial configs).
-  - `MultiPersonTracker.step(frame_idx, detections, sam_masks=None, frame_shape=None)` returns `TrackUpdateDirective` (`to_register`, `to_reseed`, `to_remove`, `emitted_tracks`), handling 0/1/N initialization, Stage-1/Stage-2 cascade matching, duplicate suppression, partial/complete occlusion, SAM-only patience, border/timeout exits, `ExitedTrackGallery`, and `TentativeTrack` confirmation.
+## 1. New Research Architecture (`research/sam31-vit-kalman`)
 
-### M2 — Bounded-RAM SAM 2.1 multi-person runner, outputs & CLI (`src/multi_sam.py`, `src/tracking_output.py`, `src/main.py`)
+### 1.1 Per-Person 8-State Kalman Filter (`src/kalman_filter.py`)
+- **`KalmanConfig` & `KalmanPrediction`**: Frame-step standardized (`dt_default=1.0`, `time_unit="frames"`) config and immutable prediction snapshots (`state`, `covariance`, `box`, `center`, `uncertainty_xy`).
+- **`PersonKalmanFilter`**:
+  - State $x = [c_x, c_y, w, h, v_x, v_y, v_w, v_h]^T \in \mathbb{R}^8$ (`float64`), observation $z = [c_x, c_y, w, h]^T \in \mathbb{R}^4$, constant-velocity $F(dt)$, observation $H = [I_4, 0_4]$, SPD $Q(dt)$ and $R(\text{noise\_scale})$.
+  - Strictly monotonic `predict(frame_idx, dt)` and `update(frame_idx, measurement_box, noise_scale)` discipline (one predict per advancing frame before update).
+  - Innovation $y = z - H x_{\text{prior}}$ and $S = H P_{\text{prior}} H^T + R_{\text{eff}}$ solved via `np.linalg.solve` (with conditioning jitter fallback, never explicit matrix inversion); squared Mahalanobis distance $d^2 = y^T S^{-1} y$ and $\chi^2_{4, 0.99}$ gate (`mahalanobis_gate=13.28`).
+  - Numerically stable Joseph-form covariance update $P_{\text{post}} = (I - KH) P_{\text{prior}} (I - KH)^T + K R_{\text{eff}} K^T$ with symmetric eigenvalue clamping (`[cov_min_eig, cov_max_diag]`).
+  - Explicit `predict_only(frame_idx, dt)` path during complete occlusion (grows covariance monotonically with no invented measurements) and `reset_state(frame_idx, box)` for Stage-2 recovery after long gaps.
 
-- **`src/multi_sam.py`**:
-  - `FrameSource`: unified sequential context manager reading either video files (`open_video`) or integer-stem JPEG directories sorted chronologically, supporting `[start_frame : start_frame + max_frames]` slicing and uniform resolution checks.
-  - `StreamingFrameStore`: bounded-RAM `OrderedDict` LRU cache (`frame_cache_size >= 2`, default `4`) storing normalized `[3, S, S]` `float32` frame tensors, dynamically updating `inference_state["num_frames"]` on sequential streams, supporting transparent reload on seekable JPEG paths, and raising `IndexError` for evicted frames on non-seekable streams.
-  - `MultiPersonSAMRunner`: loads one `SAM2VideoPredictor` (`apply_postprocessing=False`) wrapped in `SAM2ImagePredictor` to share a single Hiera backbone forward pass per frame (`_inject_image_predictor_features`), propagates active tracks with `propagate_in_video(..., start_frame_idx=t, max_frame_num_to_track=0)`, extracts ResNet-18 embeddings on mask-cropped regions, executes `MultiPersonTracker` directives (`to_remove` before `to_register`/`to_reseed` with `cached_features[t]` snapshot/restore across `reset_state`), and prunes `non_cond_frame_outputs` (`< t - sam_history_window`) and `cached_features` (`< t`).
-- **`src/tracking_output.py`**:
-  - Preserves single-person `FrameOutput` and `plot_tracking`.
-  - Adds `MultiFrameOutput`, `PreviewWindow` (resizable `cv2.WINDOW_NORMAL` window with safe `Q`/`Esc`/window-close handling), `clean_run_directory` (removes stale run artifacts and `masks/*.png` when reusing an output directory), and `plot_multi_tracking` producing `annotated.mp4` (golden-angle HSV palette, translucent mask overlays, solid/dimmed occlusion boxes, `ID:{id} {state}` + optional confidence labels, top HUD with sub-1.0 FPS formatting), 17-column `tracking.csv` (`MULTI_CSV_COLUMNS`), `tracking.json` (retaining timing on 0-track frames), 16-bit overlap-resolved `masks/{frame_index:06d}.png` (with `track_id` range and mask-shape guards), and 3-panel `tracking.png`.
-- **`src/main.py`**:
-  - Preserves `inspect` and `track --baseline {A,B,C}`; adds `run_multi` and the `track-multi` CLI subcommand (`--output`, `--config`, `--device`, `--sam-checkpoint`, `--start-frame`, `--max-frames`, `--input-fps`, `--preview`, `--save-masks`), validating YAML mapping and finite positive `--input-fps`, preserving container FPS on video inputs, cleaning stale output artifacts, and writing `run.json` (including `input_fps_source` and `preview`).
+### 1.2 ViT-B/16 Masked Appearance Extraction & Memory (`src/vit_features.py`)
+- **Pure Geometry & Vector Utilities**: `EMBEDDING_DIM = 768`, `INPUT_SIZE = 224`, `unit_vector_768`, `cosine_similarity`, `extract_masked_rgb_crop` (validates `mask.shape == bgr_frame.shape[:2]`, clips boxes, rejects tiny crops/masks, zeros background pixels where `~mask_crop`, converts BGR $\rightarrow$ RGB `uint8`), and `prepare_vit_tensor` (`direct_resize`, `aspect_pad`, `weights_transform`).
+- **`ViTFeatureExtractor`**: Loads Torchvision `vit_b_16(weights=ViT_B_16_Weights.IMAGENET1K_V1)` (or offline/fine-tuned `checkpoint_path`) with `model.heads = torch.nn.Identity()`, runs batched `torch.inference_mode()`, and returns `float32` unit vectors `(768,)`.
+- **`AppearanceMemory`**: Maintains `anchor`, quality-weighted `ema`, bounded `gallery` (`maxlen=8`), and adaptive `baseline_area`. Freezes all appearance updates when `is_predicted_only`, `is_partial`, `confidence < min_update_confidence` (`0.50`), `max_overlap_iou >= overlap_freeze_thresh` (`0.20`), or `mask_area / baseline_area < min_area_ratio` (`0.55`).
 
-### M3 — MOTSChallenge dataset adapter & multi-person evaluator (`src/mots_dataset.py`, `src/metrics_multi.py`, `src/evaluate.py`)
+### 1.3 Official SAM 3.1 Object Multiplex Backend & Preflight (`src/sam31_backend.py`)
+- **`Sam31UnavailableError` & `preflight_sam31`**: Checks Python `>= 3.12`, PyTorch `>= 2.7.0`, CUDA `>= 12.6`, `torch.cuda.is_available()`, `sam3` installation + `inspect.signature(build_sam3_predictor)` support for `version="sam3.1"`, checkpoint existence/SHA-256 (`models/sam3.1_multiplex.pt`), and boolean `hf_token_configured` (never logging token strings). Zero legacy fallback.
+- **`Sam31FrameSource`**: Standalone clip-sliced reader (`start_frame`, `max_frames`, `default_fps`) for MP4 videos and integer-stem `.jpg`/`.jpeg` directories, yielding strictly 0-based clip-relative `(frame_idx, timestamp, bgr_frame)`.
+- **`Sam31VideoBackend`**: Calls `build_sam3_predictor(version="sam3.1", checkpoint_path=...)`, stages sliced clips cleanly so `frame_index=0` aligns with `start_frame`, sends `add_prompt(..., text="person")`, runs forward-only `propagate_in_video(..., propagation_direction="forward")`, supports chunked forward `rediscovery_interval`, validates required output keys (`out_binary_masks`, `out_boxes_xywh`, `out_probs`, `out_obj_ids`), deduplicates instances mask-first (`decode_sam31_outputs`), and closes sessions in `finally:`.
+- **`Sam31ObservationCache`**: Saves/loads compressed `.npz` masks + JSON metadata so `--from-sam-cache` replays `track-sam31` and `ablate-sam31` on CPU or GPU without instantiating `Sam31VideoBackend`.
 
-- **`src/mots_dataset.py`**:
-  - `decode_coco_rle` / `encode_coco_rle`: pure-Python + NumPy column-major COCO compressed RLE codec (no `pycocotools` dependency).
-  - `load_mots_png`: decodes 16-bit PNG instance maps into `class 2` pedestrian masks (`2000 <= pid < 3000`) and `ignore_mask` (`10000`).
-  - `MOTSSequenceDataset` (reading either `"png"` or `"rle"` sources with `start_frame` / `max_frames` slicing), `ManifestSequenceDataset` (CSV/JSON), and `load_mots_ground_truth` returning `MOTSFrameGT` frames.
-  - Authoritative split constants: `TRAIN_SEQS = ("0005", "0002")`, `VAL_SEQS = ("0009",)`, `TEST_SEQS = ("0011",)`, plus `BENCHMARK_CLIPS`.
-- **`src/metrics_multi.py` & `src/evaluate.py --multi`**:
-  - `evaluate_multi(run_dir, ground_truth, iou_threshold=0.5, return_frames=False)` loads active emitted predictions (`tracking_state not in {"LOST", "EXITED"}`), loads per-frame 16-bit `masks/{t:06d}.png` (falling back to `"box_iou_fallback"` when masks are absent), excludes `ignore_mask` pixels, and runs per-frame 1-to-1 Hungarian matching (`_hungarian_match`).
-  - `src.evaluate` preserves single-person `evaluate`/`summarize` and adds `--multi [--seq ...] [--start-frame ...] [--max-frames ...] [--source {png,rle}]` to emit `evaluation.csv` and `evaluation.json`.
+### 1.4 SAM 3.1 + ViT-B/16 + Kalman Tracker & Ablation Engine (`src/sam31_tracker.py`)
+- **`Sam31TrackerConfig` & `Sam31TrackObservation`**: Configures Ablation Modes `A`–`E` and emits `MultiFrameOutput`-compatible observations plus `sam_obj_id`, `observation_source` (`"sam31_visible"` | `"kalman_prediction_only"`), `is_prediction_only`, `occlusion_level` (`"none"` | `"partial"` | `"complete"`), and `mahalanobis_d2`.
+- **`Sam31Tracker`**:
+  - Maintains separate `sam_to_research_id` and `research_to_sam_id` bidirectional dictionaries (SAM IDs act as bounded tie-breaker evidence `sam_id_bonus=0.05`, never overriding Mahalanobis or ViT contradictions).
+  - Runs Stage-1 Hungarian association (`w_iou=0.40`, `w_app=0.35`, `w_motion=0.25` in Mode D; reliability-modulated adaptive fusion + `R` inflation + ViT freeze under partial occlusion in Mode E), Stage-2 recovery over `LOST` + `ExitedTrackGallery` (`reid_threshold=0.75`, `ambiguity_margin=0.05`), border exit detection, `OCCLUDED` `predict_only` emission (`is_prediction_only=True`, `mask=None`, `mask_area=0`), and `TentativeTrack` arrival confirmation.
 
-### M4 — Association tuning, SAM 2.1 Tiny fine-tuning & 3-way comparison (`src/tune.py`, `src/finetune.py`)
+### 1.5 CLI, Schema v2.0-sam31 Outputs & Occlusion Evaluation (`src/main.py`, `src/tracking_output.py`, `src/metrics_multi.py`, `src/evaluate.py`)
+- **`src/tracking_output.py`**: Preserves 17-column `MULTI_CSV_COLUMNS` (`schema_mode="legacy"`) and adds 22-column `SAM31_CSV_COLUMNS` (`schema_mode="sam31"`, `tracking.json` `schema_version="2.0-sam31"`). When `is_prediction_only=True`, `annotated.mp4` draws dimmed `ID:{id} OCCLUDED (PRED)` boxes and `masks/{t:06d}.png` receives zero pixels for that track.
+- **`src/metrics_multi.py` & `src/evaluate.py`**: `_load_prediction_rows` filters out `is_prediction_only=True` rows so predicted occlusion boxes never count as visible segmentations in HOTA/IDF1/Recall/Precision. Adds optional `--occlusion-manifest` CSV (`frame_index,gt_id,occlusion_state`) and `occlusion_metrics` (`"proxy"` or `"explicit_manifest"`).
+- **`src/main.py`**: Adds `preflight-sam31`, `track-sam31`, and `ablate-sam31` (writing `ablation_summary.json` and `ablation_summary.csv` across modes `A`–`E` on identical observations).
 
-- **`src/tune.py`**:
-  - `CachedClip`, `parse_clip_spec`, `load_config`, `merge_config`, `config_diff`, `score_tuple`, `select_best_config`: two-phase hyperparameter tuning utility.
-  - Phase 1 (`build_cached_clip`): caches per-frame `YOLOv8` detections (`yolo_confidence=0.15`), shared-backbone `SAM2ImagePredictor` masks, and ResNet-18 embeddings across training clips (`0005` `[0:30]`, `0005` `[100:130]`, `0002` `[0:20]`), then runs two-pass `coordinate_search_candidates` via `evaluate_config_on_cached_clips` over `yolo_confidence`, `confirm_frames`/`confirm_high_conf`, `(w_iou, w_app, w_motion)`, `min_association_score`, `reid_threshold`, `dup_mask_iou_thresh`, and `sam_only_patience`.
-  - Phase 2 (`run_full_validation_eval`, `run_tuning`): evaluates `pretrained_default` plus top-`k` non-default candidates end-to-end on `0009` validation (`[0:30]`), selects the winner by `(hota, idf1, mean_mask_iou)`, and writes `results/tuning/best_config.yaml` and `results/tuning/tuning_results.json`.
-- **`src/finetune.py`**:
-  - `TrainingWindow`, `configure_trainable_modules`, `preprocess_bgr_tensor`, `compute_step_loss`, `run_window_step`, `save_safe_checkpoint`: CPU-feasible SAM 2.1 Tiny fine-tuning on consecutive `K`-frame MOTS windows (`0005` and `0002` train, `0009` val).
-  - Freezes `image_encoder` (`eval()`) and static prompts; trains `sam_mask_decoder` (including `conv_s0`/`conv_s1`), `memory_attention`, `memory_encoder`, `obj_ptr_proj`, `obj_ptr_tpos_proj`, `no_obj_embed_spatial`, and `no_obj_ptr` (`11,736,165` trainable / `38,962,498` total parameters) with `AdamW`, gradient clipping (`max_norm=1.0`), ignore-masked BCE+Dice mask loss gated on `gt_area > 0`, and `0.25 * object_score_bce` loss across visible and occluded steps.
-  - Saves plain-tensor `weights_only=True`-compatible checkpoints (`models/sam2.1_hiera_tiny_mots_finetuned.pt`) + `results/finetune/finetune_history.json`, and runs `compare_models` for 3-way evaluation (`pretrained_default`, `pretrained_tuned`, `finetuned_tuned` with automatic deduplication when `tuned_config` matches `default_config`) across `0009` and held-out `0011` (`results/comparison/comparison_summary.json`).
+---
+
+## 2. Legacy Baseline Architecture (`main` — Preserved Intact)
+
+### 2.1 Single-Person Baselines (`A`, `B`, `C`)
+`src.main` streams OpenCV frames through `src.detector` (`YOLOv8n`), `src.segment` (`SAM 2.1` image predictor), `src.features` (ResNet-18 `512`-D), `src.tracker`, or `src.native` (SAM 2.1 video predictor), writing `FrameOutput` / `plot_tracking` and evaluating via single-person `src.evaluate`.
+
+### 2.2 Multi-Person Legacy Pipeline (`track-multi`, M1–M4)
+- **M1 (`src/multi_association.py`, `src/multi_tracker.py`, `configs/default.yaml`):** Alpha-beta constant-velocity motion, ResNet-18 `512`-D EMA/anchor cosine similarity, Stage-1/Stage-2 Hungarian cascade, `ExitedTrackGallery`, `TentativeTrack`.
+- **M2 (`src/multi_sam.py`, `src/tracking_output.py`, `src/main.py`):** `FrameSource`, bounded-LRU `StreamingFrameStore`, single-pass Hiera backbone sharing `MultiPersonSAMRunner` (`SAM2VideoPredictor` + `SAM2ImagePredictor`), `MultiFrameOutput` (`17`-column `MULTI_CSV_COLUMNS`), `PreviewWindow`, `clean_run_directory`, `track-multi`.
+- **M3 (`src/mots_dataset.py`, `src/metrics_multi.py`, `src/evaluate.py --multi`):** Pure-Python COCO RLE + 16-bit PNG MOTSChallenge adapter (`TRAIN_SEQS = ("0005", "0002")`, `VAL_SEQS = ("0009",)`, `TEST_SEQS = ("0011",)`), `evaluate_multi` with `10000` ignore-region filtering.
+- **M4 (`src/tune.py`, `src/finetune.py`):** Cached train-clip coordinate search (`src.tune`) and CPU-feasible SAM 2.1 Tiny fine-tuning (`src.finetune`, frozen `image_encoder`, `11,736,165` trainable params).

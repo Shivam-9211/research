@@ -108,9 +108,13 @@ def main(argv=None):
                         help="Maximum frames to evaluate for --multi.")
     parser.add_argument("--source", choices=["png", "rle"], default="png",
                         help="MOTS ground-truth source format when loading sequence directories.")
+    parser.add_argument("--occlusion-manifest", type=Path, default=None,
+                        help="Optional occlusion manifest CSV (frame_index,gt_id,occlusion_state) for --multi.")
     args = parser.parse_args(argv)
     if not 0 < args.iou_threshold <= 1:
         parser.error("IoU threshold must be in (0, 1]")
+    if args.occlusion_manifest is not None and not args.multi:
+        parser.error("--occlusion-manifest requires --multi")
     try:
         if args.multi:
             from .metrics_multi import evaluate_multi
@@ -128,6 +132,7 @@ def main(argv=None):
                 dataset,
                 iou_threshold=args.iou_threshold,
                 return_frames=True,
+                occlusion_manifest=args.occlusion_manifest,
             )
         else:
             rows = evaluate(args.run_dir, args.ground_truth, args.iou_threshold)

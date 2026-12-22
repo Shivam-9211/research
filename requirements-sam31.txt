@@ -1,0 +1,31 @@
+# Isolated environment requirements for SAM 3.1 + ViT-B/16 + Kalman Filter
+# Target runtime: Python >= 3.12, PyTorch >= 2.7.0 with CUDA >= 12.6 on NVIDIA GPU.
+#
+# Step 1: Create an isolated Python >= 3.12 virtual environment and install CUDA PyTorch:
+#   pip install --upgrade pip
+#   pip install torch>=2.7.0 torchvision>=0.22.0 --index-url https://download.pytorch.org/whl/cu126
+#
+# Step 2: Install core dependencies from this file:
+#   pip install -r requirements-sam31.txt
+#
+# Step 3: Install facebookresearch/sam3 (with build isolation disabled if needed) and pin its exact SHA:
+#   pip install --no-build-isolation "sam3 @ git+https://github.com/facebookresearch/sam3.git"
+#   # Pinning note: The exact upstream sam3 commit SHA could not be verified on this offline
+#   # Windows CPU-only host because facebookresearch/sam3 is not installed locally and requires
+#   # network + gated Hugging Face access (facebook/sam3.1). During verified GPU/Colab setup,
+#   # record the installed commit SHA via `pip freeze | grep sam3` or `git rev-parse HEAD`
+#   # and verify `build_sam3_predictor(version="sam3.1", ...)` using:
+#   python -m src.main preflight-sam31 --config configs/sam31_vit_kalman.yaml --checksum
+
+torch>=2.7.0
+torchvision>=0.22.0
+numpy>=1.26.4
+scipy>=1.15.3
+opencv-python>=4.11.0
+pandas>=2.2.3
+matplotlib>=3.10.1
+PyYAML>=6.0.2
+pytest>=8.3.5
+huggingface_hub>=0.28.0
+# Official SAM 3.1 package (install after CUDA >= 12.6 PyTorch; record exact pinned commit SHA on GPU host):
+# sam3 @ git+https://github.com/facebookresearch/sam3.git

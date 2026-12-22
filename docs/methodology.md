@@ -1,6 +1,51 @@
 # Methodology
 
-## Single-person reference and assignment (Baselines A, B, C)
+Updated 22 December 2026 (`research/sam31-vit-kalman`).
+
+This document defines the algorithms and evaluation protocols for:
+1. **New Research Architecture (`research/sam31-vit-kalman`)**: SAM 3.1 (`"person"` + Object Multiplex) + ViT-B/16 (`768`-D) + Per-Person 8-State Kalman Filter + Occlusion-Adaptive Association + Ablations A–E + Occlusion Metrics.
+2. **Legacy Baseline (`main` — Preserved)**: Single-person `A`/`B`/`C` and YOLOv8n + SAM 2.1 Tiny + ResNet-18 `track-multi` / `src.tune` / `src.finetune`.
+
+---
+
+## 1. New Research Methodology (`research/sam31-vit-kalman`)
+
+### 1.1 Causal SAM 3.1 Concept Prompting & Forward Mask Propagation (`src/sam31_backend.py`)
+- **Detector-free person discovery:** On clip frame `0` (and optionally at forward `rediscovery_interval` steps), `Sam31VideoBackend` prompts `build_sam3_predictor(version="sam3.1")` solely with the text concept `"person"`. Ground-truth boxes, masks, and IDs are never passed to inference.
+- **Causal forward propagation:** `propagate_in_video` runs strictly with `propagation_direction="forward"` (never `"both"` or `"backward"`). Because SAM 3.1's `start_session` preloads a clip directory/MP4, `run.json` logs `"inference_mode": "offline_forward_causal_clip"` so offline causal video evaluation is never misrepresented as live streaming.
+- **Validation & deduplication:** `decode_sam31_outputs` validates `out_binary_masks`, `out_boxes_xywh`, `out_probs`, and `out_obj_ids`, clips boxes to frame bounds, rejects masks `< min_mask_area` (`16`) or scores `< min_score` (`0.25`), and suppresses duplicate instances mask-first (`mask_iou >= 0.50` or `containment >= 0.70`).
+
+### 1.2 ViT-B/16 Masked Appearance Extraction & Contamination Protection (`src/vit_features.py`)
+- **768-D representation:** Pretrained Torchvision `vit_b_16` (`ViT_B_16_Weights.IMAGENET1K_V1`) with classification `heads` replaced by `Identity()` produces a 768-D class-token vector per valid masked RGB crop (`224x224`, ImageNet normalization, background pixels zeroed where `~mask_crop`), L2-normalized to unit length.
+- **Contamination-protected `AppearanceMemory`:** Each persistent research track maintains an initial `anchor`, quality-weighted `ema` ($\alpha_{\text{eff}} = \alpha \cdot \text{conf\_weight} \cdot \text{overlap\_weight}$), bounded clean `gallery` (`maxlen=8`), and adaptive `baseline_area` ($\alpha_{\text{area}} = 0.10$). Updates are **frozen** whenever `is_predicted_only=True`, `is_partial=True`, `confidence < 0.50`, `max_overlap_iou >= 0.20`, or `mask_area / baseline_area < 0.55`, preventing occluder pixels or truncated crops from corrupting track identity. Similarity is $\max(\cos(\text{anchor}, q), \cos(\text{ema}, q), \max_{g \in \text{gallery}} \cos(g, q))$.
+
+### 1.3 Independent Per-Person 8-State Kalman Filter (`src/kalman_filter.py`)
+- **State & model:** Each confirmed research track maintains an independent 8-state vector $x = [c_x, c_y, w, h, v_x, v_y, v_w, v_h]^T$ and $8\times 8$ covariance $P$ in pixel/frame-step units ($dt = \Delta\text{frames}$, default `1.0`), with constant-velocity $F(dt)$ and $H = [I_4, 0_4]$.
+- **Predict & Mahalanobis gating:** Once per advancing frame, `predict` computes $x_{\text{prior}} = F x_{\text{post}}$ and $P_{\text{prior}} = F P_{\text{post}} F^T + Q(dt)$. For candidate box $z = [c_x, c_y, w, h]^T$, innovation $y = z - H x_{\text{prior}}$ and $S = H P_{\text{prior}} H^T + R_{\text{eff}}$ are solved via `np.linalg.solve` to compute $d^2 = y^T S^{-1} y$ and motion score $\exp(-0.5 \cdot d^2)$, gated by $\chi^2_{4, 0.99}$ (`mahalanobis_gate = 13.28`).
+- **Joseph correction & complete-occlusion prediction:** Matched observations call `update` using the Joseph-form covariance update $P_{\text{post}} = (I - KH) P_{\text{prior}} (I - KH)^T + K R_{\text{eff}} K^T$. Under partial occlusion, $R_{\text{eff}} = \text{partial\_meas\_noise\_scale} \cdot R$ (`4.0 * R`) downweights noisy detections. During complete occlusion, `predict_only` advances $x, P$ without any measurement update and emits `is_prediction_only=True`, `mask=None`, `mask_area=0`, `observation_source="kalman_prediction_only"`.
+
+### 1.4 Occlusion-Adaptive Association & Ablation Matrix A–E (`src/sam31_tracker.py`)
+- **ID separation:** `sam_to_research_id` and `research_to_sam_id` remain decoupled from raw `sam_obj_id`; matching SAM IDs receive only a bounded tie-breaker bonus (`sam_id_bonus=0.05`) when feasibility gates already pass.
+- **Stage-1 & Stage-2 association:** Active tracks match detections via 1-to-1 Hungarian assignment over $S_{ij} = w_{\text{iou}}(o)\,\text{IoU}_{ij} + w_{\text{app}}(o)\,\text{App}_{ij} + w_{\text{motion}}(o)\,\text{Mot}_{ij}$ (`0.40, 0.35, 0.25` baseline). Mode E estimates observation reliability $o \in [0, 1]$ from pairwise occluder overlap (`>= 0.20`), area shrinkage (`< 0.55`), and SAM confidence (`< 0.50`), shifting weight toward Kalman motion, inflating $R$, and freezing `AppearanceMemory`. Unmatched tracks distinguish border exits (`EXITED`), overlapping complete occlusions (`OCCLUDED`, `predict_only` within `occlusion_patience=15`), and missed detections (`LOST` after `3` frames, `EXITED` after `30`). Stage-2 recovers `LOST` and `ExitedTrackGallery` tracks using ViT similarity (`>= 0.75`), `ambiguity_margin` (`0.05`), and uncertainty-aware motion gating.
+
+| Experiment | SAM 3.1 Observations | ViT-B/16 (`768`-D) | 8-State Kalman | Adaptive Fusion & Contamination Freeze |
+|---|---|---|---|---|
+| **A** | Native SAM 3.1 IDs (`1:1`) | No | No | No |
+| **B** | Same SAM 3.1 observations | Yes | No | No (renormalized `w_iou + w_app`, spatial gate) |
+| **C** | Same SAM 3.1 observations | No | Yes | No (renormalized `w_iou + w_motion`, Mahalanobis gate) |
+| **D** | Same SAM 3.1 observations | Yes | Yes | No (fixed `0.40 / 0.35 / 0.25` weights) |
+| **E** | Same SAM 3.1 observations | Yes | Yes | **Yes** (reliability-modulated weights, $R$ inflation, memory freeze) |
+
+### 1.5 Occlusion-Specific Evaluation Protocol (`src/metrics_multi.py`, `src/evaluate.py`)
+- **Strict visibility separation:** `_load_prediction_rows` excludes `is_prediction_only=True` (alongside `LOST`/`EXITED`) from HOTA, IDF1, Precision, Recall, Mask IoU, and Box IoU so predicted occlusion boxes never inflate visible detection scores.
+- **Proxy vs. explicit manifest:** When `--occlusion-manifest` (`frame_index,gt_id,occlusion_state`) is omitted, `evaluate_multi` runs `"proxy"` (`proxy_gt_gaps_and_overlap`): interior GT gaps whose linearly interpolated box overlaps another visible GT box with Box IoU `>= 0.20` are labeled `"complete"` (unoverlapped gaps stay `"unknown"`), and visible GT frames with pairwise GT Box IoU `>= 0.20` are labeled `"partial"`.
+- **Reported occlusion metrics:** `confirmed_complete_occlusion_events`, `recovered_identity_events`, `identity_recovery_rate`, `mean_time_to_recovery_frames`, `reappearance_idsw`, `false_visible_detections_during_complete_occlusion`, `duration_bins` (`1-3`, `4-10`, `>10`), `partial_occlusion_idf1` / `partial_occlusion_recall` / `partial_occlusion_idsw`, and `failure_cases`.
+
+---
+
+## 2. Legacy Baseline Methodology (`main` — Preserved Record)
+
+### 2.1 Single-person reference and assignment (Baselines A, B, C)
 
 Frame indices are zero based. Boxes use half-open pixel coordinates `(x1,y1,x2,y2)`. After target selection, take the tight mask bounding rectangle. For baseline B, set background pixels inside that crop to zero while preserving foreground pixel values. Baseline A uses the original pixels inside the rectangle. Both use the same ImageNet resize, center crop, scaling, and normalization. The pooled ResNet-18 layer produces a unit-normalized vector of length 512.
 
@@ -8,60 +53,13 @@ For every subsequent frame, YOLO emits only person detections. Baseline B encode
 
 Rejected observations transition from UNCERTAIN to LOST after the configured number of consecutive misses or rejections. Both states have blank predicted geometry. Baseline C reports TRACKED when native SAM emits a nonempty visible mask and LOST when it emits an empty mask. A lost observation can result from occlusion, exit, missed detection, or model error.
 
-## Single-person annotation format and evaluation
+### 2.2 Single-person annotation format and evaluation
 
-Supply a CSV with these columns and one row per annotated frame. Mask files are optional binary PNGs, relative to the CSV. Label each annotated frame in an occlusion interval with the respective state. Omit unlabeled frames and out-of-scene frames unless the protocol defines their meaning separately.
+Supply a CSV (`frame_index,occlusion,x1,y1,x2,y2,mask_path`) with one row per annotated frame (`none`, `partial`, `complete`). Visible frames succeed when Box IoU meets threshold; complete occlusion succeeds when no target output is accepted.
 
-| frame_index | occlusion | x1 | y1 | x2 | y2 | mask_path |
-|---|---|---|---|---|---|---|
-| 0 | none | 10 | 20 | 100 | 170 | masks/000000.png |
-| 1 | partial | 15 | 20 | 80 | 170 | masks/000001.png |
-| 2 | complete | | | | | |
+### 2.3 Legacy multi-person association, bounded-RAM SAM 2.1, MOTSChallenge & M4 tuning/fine-tuning
 
-Visible annotations use visible-region boxes and masks. A visible frame succeeds when its box IoU meets the specified threshold, with missed visible observations assigned IoU zero. Center error is averaged over visible frames with an emitted box. For complete occlusion, success means no accepted target output. Report the false positive rate for that group. Mask IoU compares available masks against annotated visible pixels. A missed observation represents an empty prediction. Omit mask annotations when evaluating A, which has no segmentation capability after initialization.
-
-Results include per-frame diagnostics and overall and per-occlusion summaries. Report inference throughput as the number of timed frames divided by their summed inference time. Initialization, video encoding, C frame staging, and plotting are outside this timing. Frame-zero timing and unavailable scores are blank. Timestamps use frame index divided by source FPS.
-
-Compare A, B, and C with the same videos, shared initialization, identical annotation protocol, and declared hardware. Tune thresholds on development clips before evaluating a held-out test set.
-
-## Multi-person association and track lifecycle (Milestone M1)
-
-`MultiPersonTracker` (`src/multi_tracker.py`) and `src/multi_association.py` maintain persistent video-local track IDs across simultaneous arrivals, crossings, occlusions, exits, and re-entries:
-
-1. **Initial frame (`_step_initial`)**: Valid detections (`x2 > x1`, `y2 > y1`, area `>= min_mask_area=16`) are deduplicated by confidence-ordered NMS (`dup_box_iou_thresh=0.50`, `dup_mask_iou_thresh=0.35`, `dup_containment_thresh=0.65`). If `0` valid detections exist, `0` tracks are emitted and SAM remains unseeded until a later confirmed arrival; if `N >= 1` exist, persistent IDs `1..N` are assigned as `NEW` with `to_register` directives.
-2. **Stage-1 active association**: Active `TRACKED`/`OCCLUDED` tracks are matched 1-to-1 via Hungarian assignment (`scipy.optimize.linear_sum_assignment` or pure-NumPy fallback) against frame detections using combined affinity:
-   - $S_{ij} = w_{\text{iou}} \cdot \text{IoU}_{ij} + w_{\text{app}} \cdot \text{App}_{ij} + w_{\text{mot}} \cdot \text{Mot}_{ij}$ (`0.45`, `0.35`, `0.20`), where $\text{IoU}_{ij}$ uses Mask IoU when both masks are non-empty and Box IoU otherwise, $\text{App}_{ij} = \max(0, \max(\cos(\text{ema}_i, f_j), \cos(\text{anchor}_i, f_j)))$, and $\text{Mot}_{ij} = \exp(-(d / \text{scale})^2 / (2\sigma^2))$ around constant-velocity alpha-beta predictions.
-   - Feasibility requires `S_ij >= min_association_score` (`0.35`), `(iou_ij >= min_iou_gate=0.10 OR raw_cos >= acceptance_threshold=0.75)`, and passing the continuity motion gate (`jump <= max_jump * (missed + 1)` while `missed < continuity_frames`).
-   - During partial overlap with another active track (`box_iou >= occlusion_overlap_thresh=0.20`), EMA appearance updates are frozen to prevent feature corruption. If a matched track's SAM mask diverges (`mask_iou < reseed_iou_threshold=0.30`) under a confident appearance or unambiguous IoU match, a `to_reseed` directive is emitted.
-3. **Stage-2 re-identification (`LOST` + `ExitedTrackGallery`)**: Unmatched detections (after duplicate suppression against Stage-1 matches) are matched 1-to-1 against `LOST` tracks and archived `ExitedTrack` records using `0.85 * app + 0.15 * mot` with a relaxed `1.5x` motion gate, requiring `raw_cos >= reid_threshold` (`0.78`) and `ambiguity_margin` (`0.05`) over the runner-up feasible candidate. Re-identifying a `LOST` track emits `to_reseed` (`REENTERED`), while re-identifying an `EXITED` track emits `to_register` with its original `track_id` (`REENTERED`).
-4. **Unmatched active track handling & new arrivals**: Unmatched tracks are checked in order for (a) border exit (`exit_border_px=15`, `exit_border_frames=3`, outward velocity and shrinking/empty mask $\rightarrow$ `EXITED` + `to_remove`), (b) SAM-only propagation within `sam_only_patience=3` when mask overlap `< 0.70`, (c) complete occlusion retention (`occlusion_patience=15` when predicted box overlaps an active visible occluder $\rightarrow$ `OCCLUDED` with drifted mask suppressed), and (d) missed-frame timeout (`lost_after=3` $\rightarrow$ `LOST`, `max_lost_frames=30` $\rightarrow$ `EXITED` + `to_remove`). Surviving unmatched detections are filtered for duplicates and promoted via `TentativeTrack` (`confirm_frames=2`, `confirm_high_conf=0.55`, `tentative_max_missed=2`).
-
-## Bounded-RAM SAM 2.1 propagation & output pipeline (Milestone M2)
-
-`MultiPersonSAMRunner` (`src/multi_sam.py`), `MultiFrameOutput` (`src/tracking_output.py`), and `run_multi` (`src/main.py`) implement continuous frame-by-frame multi-person segmentation and visualization:
-
-1. **Streaming ingestion (`FrameSource`, `StreamingFrameStore`)**: Input frames from either an OpenCV video stream or an integer-stem JPEG directory slice (`[start_frame : start_frame + max_frames]`) are normalized on the fly to `[3, S, S]` `float32` tensors inside an `OrderedDict` LRU cache capped at `frame_cache_size >= 2` (default `4`), avoiding full-sequence RAM preloading. `inference_state["num_frames"]` grows dynamically as frames arrive on sequential streams, and seekable JPEG paths reload evicted frames on demand.
-2. **Single-pass Hiera backbone sharing & SAM directive sync**: On frame `t`:
-   - If active/lost SAM objects exist and `t > 0`, `SAM2VideoPredictor.propagate_in_video(inference_state, start_frame_idx=t, max_frame_num_to_track=0)` propagates all active SAM masks by one frame and populates `cached_features[t]`.
-   - When YOLOv8 emits person detections on frame `t`, `_inject_image_predictor_features(t)` reshapes `cached_features[t]` into `SAM2ImagePredictor._features` (computing Hiera features at most once if no SAM objects were active yet) so `SAM2ImagePredictor.predict(box=...)` segments every candidate without extra backbone passes, and ResNet-18 extracts `512`-D unit features on mask-cropped regions.
-   - `MultiPersonTracker.step(...)` returns directives executed in strict order: `to_remove` runs before `to_register` and `to_reseed` (restoring a snapshot of `cached_features[t]` if removing the last object triggers `reset_state`), followed by `add_new_mask` registrations/reseeds and memory pruning (`non_cond_frame_outputs < t - sam_history_window`, `cached_features < t`).
-3. **Output representation**: `MultiFrameOutput` renders translucent per-ID masks, solid/dimmed occlusion bounding boxes, `ID:{id} {state}` + optional confidence labels, and a frame HUD to `annotated.mp4`; writes 17-column `tracking.csv` and per-frame `tracking.json` (preserving timings on 0-track frames); saves 16-bit overlap-resolved `masks/{t:06d}.png` (highest confidence/association priority wins overlapping pixels); and generates a 3-panel `tracking.png` via `plot_multi_tracking`. Per-frame `processing_time` wraps `runner.process_frame(frame_idx, bgr_frame)`.
-
-## MOTSChallenge dataset & multi-person evaluation protocol (Milestone M3)
-
-1. **Dataset split & encoding (`src/mots_dataset.py`, `docs/dataset_setup.md`)**: MOTSChallenge `train/` sequences are split cleanly into training (`0005` `640x480` first for short clips, `0002` `1920x1080`), validation (`0009` `1920x1080`), and held-out test (`0011` `1920x1080`). Frames in `instances_txt` and filenames are 1-based; clip-relative `frame_index` in `MOTSFrameGT`, tracking logs, and the evaluator is 0-based. Only `class 2` (`2000 <= val < 3000`) masks are evaluated as pedestrian instances, and pixel value `10000` (`class 10`) forms `ignore_mask`.
-2. **Matching, ignore-region filtering & metrics (`src/metrics_multi.py`, `src/evaluate.py --multi`)**:
-   - Active predictions (`tracking_state not in {"LOST", "EXITED"}` with `mask_area > 0` when `masks/` exists, else valid boxes under `"box_iou_fallback"`) are matched 1-to-1 per frame against GT via Hungarian assignment (`iou >= iou_threshold`, default `0.5`).
-   - Ignore pixels (`ignore_mask`) are excluded from both GT and predicted masks prior to Mask IoU; unmatched predictions whose area overlaps `ignore_mask` by `> 0.50` are filtered out (`ignored_predictions`) rather than penalized as false positives.
-   - Reported metrics in `evaluation.json` and `evaluation.csv`: `mean_mask_iou`, `mean_box_iou`, `detection_precision`, `detection_recall`, `detection_f1`, `idf1` / `idp` / `idr` (global `(gt_id, pred_id)` Hungarian assignment), `hota` / `deta` / `assa` (mean across $\alpha \in \{0.05, 0.10, \dots, 0.95\}$), `idsw` (chronological ID switches per GT track across matched frames, including across FN/occlusion gaps), `mean_new_person_delay_frames` / `median_new_person_delay_frames` / `undetected_new_persons` (for newly entering GT tracks with clip-relative `t_first_gt > 0`), `processing_fps` / `mean_frame_time_s` (read from `tracking.json` first so zero-track frames are included, with deduplicated `tracking.csv` fallback), and `dataset_coverage`.
-
-## Association tuning & CPU-feasible SAM 2.1 Tiny fine-tuning protocol (Milestone M4)
-
-1. **Two-phase association & detector tuning (`src/tune.py`)**:
-   - **Phase 1 (Cached train replay)**: Extracts YOLOv8 detections at `yolo_confidence=0.15`, SAM 2.1 image-predictor masks, and ResNet-18 embeddings once per frame across training clips (`0005` `[0:30]`, `0005` `[100:130]`, `0002` `[0:20]`), then runs 2-pass coordinate search over `yolo_confidence`, `confirm_frames`/`confirm_high_conf`, `(w_iou, w_app, w_motion)`, `min_association_score`, `reid_threshold`, `dup_mask_iou_thresh`, and `sam_only_patience`.
-   - **Phase 2 (End-to-end validation selection)**: Runs the full `MultiPersonSAMRunner` + `evaluate_multi` pipeline on `0009` (`[0:30]`, `7` GT tracks, `200` instances) for `pretrained_default` and the top-`k` (`3`) train candidates, selecting the final `best_config.yaml` strictly by `(HOTA, IDF1, mean_mask_iou)` on validation. When no train-tuned candidate beats `pretrained_default` on `0009`, `best_config.yaml` preserves `configs/default.yaml` rather than overfitting to short train clips.
-   - **Updated detector resolution (`yolo_image_size: 1280`, 21 December 2026)**: Diagnosing held-out `0011` `64.74%` recall showed missed GT pedestrians had median height `42 px` / area `963 px` (vs `329 px` / `15,481 px` matched), shrinking to ~`14 px` tall at `640px`. Train/val ablation (`0005`, `0002`, `0009`) at `conf=0.25` raised mean detector F1 from `0.6955` (`640px`) to `0.8189` (`960px`) and `0.8300` (`1280px`), with `0009` false positives dropping `79 -> 12` (`+87 ms/frame` YOLO CPU cost). `configs/default.yaml` and `results/tuning/best_config.yaml` were updated to `yolo_image_size: 1280` strictly from train/val before running one held-out confirmation pass on `0011`.
-2. **CPU-feasible SAM 2.1 Tiny fine-tuning (`src/finetune.py`)**:
-   - **Trainable parameter split**: Freezes `image_encoder` (and caches frozen backbone features per window frame) while training `sam_mask_decoder` (including `conv_s0`/`conv_s1`), `memory_attention`, `memory_encoder`, `obj_ptr_proj`, `obj_ptr_tpos_proj`, `no_obj_embed_spatial`, and `no_obj_ptr` (`11,736,165` trainable / `38,962,498` total parameters) using `AdamW(lr=2e-5, weight_decay=1e-4)` and gradient clipping (`max_norm=1.0`).
-   - **Window sampling & loss**: Scans `0005` (`6` windows, `2` with occlusion + `4` regular across frames `0..723`) and `0002` (`2` windows, `1` occlusion + `1` regular) for training, plus `0009` (`3` windows, `1` occlusion + `2` regular) for validation (`window_len=4`, `max_instances=2`, `epochs=2`). Frame `0` initializes conditioning from the GT mask; frames `1..K-1` supervise `object_score_logits` (`0.25 * BCE`) on every step (`1.0` if `gt_area > 0` outside `ignore_mask`, else `0.0`) and supervise low-resolution mask logits with ignore-masked `BCE + Dice` strictly when `gt_area > 0`.
-   - **3-way comparison (`compare_models`)**: Evaluates `pretrained_default`, `pretrained_tuned` (reusing `pretrained_default` when `best_config.yaml` equals `configs/default.yaml`), and `finetuned_tuned` on `0009` validation and held-out `0011` (`frames 0..29`, `iou_threshold=0.5`) under identical hardware (`Windows-10-10.0.26300-SP0`, `12` CPU threads, `torch==2.5.1+cpu`, `cuda_available=False`), reporting all tracking metrics, wall time, and FPS in `results/comparison/comparison_summary.json`.
+- **Legacy M1 (`src/multi_tracker.py`, `src/multi_association.py`):** 1-to-1 Hungarian Stage-1 (`0.45 * IoU + 0.35 * App + 0.20 * Mot` using ResNet-18 `512`-D and alpha-beta velocity) and Stage-2 (`0.85 * App + 0.15 * Mot`) cascade with `TentativeTrack`, `ExitedTrackGallery`, and `sam_only_patience`.
+- **Legacy M2 (`src/multi_sam.py`):** `StreamingFrameStore` LRU (`frame_cache_size >= 2`) + `MultiPersonSAMRunner` sharing one Hiera backbone pass per frame across `SAM2VideoPredictor` and `SAM2ImagePredictor`.
+- **Dataset splits (`src/mots_dataset.py`):** MOTSChallenge is the complementary benchmark (`0005` `640x480` first for short clips and `0002` `1920x1080` train; `0009` `1920x1080` validation; `0011` `1920x1080` held-out test); MOSEv2 is the primary occlusion-aware dataset (setup disarmed pending authorization; see [MOSEv2 setup](MOSEV2_DOWNLOAD_SETUP.md)).
+- **Legacy M4 (`src/tune.py`, `src/finetune.py`):** Two-phase cached train replay + `0009` validation tuning (`yolo_image_size: 1280` validated 21 Dec 2026) and CPU-feasible SAM 2.1 Tiny fine-tuning (`11,736,165` trainable / `38,962,498` total parameters).

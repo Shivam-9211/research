@@ -90,7 +90,25 @@ def _load_timing(run_dir: Path) -> tuple[float | None, float | None, dict[int, f
     return fps, mean_time, per_frame_time
 
 
-def _load_prediction_rows(run_dir: Path) -> dict[int, list[dict]]:
+def _is_truthy_flag(val: Any) -> bool:
+    if val is None:
+        return False
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float, np.number)):
+        if pd.isna(val):
+            return False
+        return bool(val)
+    if isinstance(val, str):
+        return val.strip().lower() in {"true", "1", "yes", "y", "t"}
+    return bool(val)
+
+
+def _load_prediction_rows(
+    run_dir: Path,
+    *,
+    include_prediction_only: bool = False,
+) -> dict[int, list[dict]]:
     """Load emitted prediction rows grouped by 0-based frame_index."""
     csv_path = run_dir / "tracking.csv"
     json_path = run_dir / "tracking.json"
@@ -101,18 +119,20 @@ def _load_prediction_rows(run_dir: Path) -> dict[int, list[dict]]:
         seen_pairs: set[tuple[int, int]] = set()
         for _, row in df.iterrows():
             state = str(row.get("tracking_state", "")).strip().upper()
-            if state in {"LOST", "EXITED"}:
+            is_pred_only = _is_truthy_flag(row.get("is_prediction_only"))
+            if not include_prediction_only and (state in {"LOST", "EXITED"} or is_pred_only):
                 continue
             if pd.isna(row.get("track_id")):
                 continue
             frame_idx = int(row["frame_index"])
             tid = int(row["track_id"])
             pair = (frame_idx, tid)
-            if pair in seen_pairs:
-                raise ValueError(
-                    f"Duplicate active prediction for (frame_index={frame_idx}, track_id={tid}) in {csv_path}"
-                )
-            seen_pairs.add(pair)
+            if not include_prediction_only:
+                if pair in seen_pairs:
+                    raise ValueError(
+                        f"Duplicate active prediction for (frame_index={frame_idx}, track_id={tid}) in {csv_path}"
+                    )
+                seen_pairs.add(pair)
             mask_area_raw = row.get("mask_area")
             mask_area = (
                 int(mask_area_raw)
@@ -120,12 +140,21 @@ def _load_prediction_rows(run_dir: Path) -> dict[int, list[dict]]:
                 else None
             )
             box = _valid_box((row.get("x1"), row.get("y1"), row.get("x2"), row.get("y2")))
+            occ_lvl_raw = row.get("occlusion_level")
+            obs_src_raw = row.get("observation_source")
             by_frame[frame_idx].append(
                 {
                     "track_id": tid,
                     "state": state,
                     "mask_area": mask_area,
                     "box": box,
+                    "is_prediction_only": is_pred_only,
+                    "occlusion_level": (
+                        str(occ_lvl_raw) if occ_lvl_raw is not None and pd.notna(occ_lvl_raw) else None
+                    ),
+                    "observation_source": (
+                        str(obs_src_raw) if obs_src_raw is not None and pd.notna(obs_src_raw) else None
+                    ),
                 }
             )
         return by_frame
@@ -137,17 +166,19 @@ def _load_prediction_rows(run_dir: Path) -> dict[int, list[dict]]:
             frame_idx = int(frame_entry["frame_index"])
             for tr in frame_entry.get("tracks", []):
                 state = str(tr.get("tracking_state", "")).strip().upper()
-                if state in {"LOST", "EXITED"}:
+                is_pred_only = _is_truthy_flag(tr.get("is_prediction_only"))
+                if not include_prediction_only and (state in {"LOST", "EXITED"} or is_pred_only):
                     continue
                 if tr.get("track_id") is None:
                     continue
                 tid = int(tr["track_id"])
                 pair = (frame_idx, tid)
-                if pair in seen_pairs_json:
-                    raise ValueError(
-                        f"Duplicate active prediction for (frame_index={frame_idx}, track_id={tid}) in {json_path}"
-                    )
-                seen_pairs_json.add(pair)
+                if not include_prediction_only:
+                    if pair in seen_pairs_json:
+                        raise ValueError(
+                            f"Duplicate active prediction for (frame_index={frame_idx}, track_id={tid}) in {json_path}"
+                        )
+                    seen_pairs_json.add(pair)
                 mask_area_raw = tr.get("mask_area")
                 mask_area = int(mask_area_raw) if mask_area_raw is not None else None
                 box = _valid_box((tr.get("x1"), tr.get("y1"), tr.get("x2"), tr.get("y2")))
@@ -157,11 +188,402 @@ def _load_prediction_rows(run_dir: Path) -> dict[int, list[dict]]:
                         "state": state,
                         "mask_area": mask_area,
                         "box": box,
+                        "is_prediction_only": is_pred_only,
+                        "occlusion_level": tr.get("occlusion_level"),
+                        "observation_source": tr.get("observation_source"),
                     }
                 )
         return by_frame
 
     raise FileNotFoundError(f"Neither tracking.csv nor tracking.json found in {run_dir}")
+
+
+def _load_occlusion_manifest(manifest_path: Path) -> dict[tuple[int, int], str]:
+    """Load optional occlusion manifest CSV (frame_index,gt_id,occlusion_state)."""
+    path = Path(manifest_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Occlusion manifest not found: {path}")
+    df = pd.read_csv(path)
+    required = {"frame_index", "gt_id", "occlusion_state"}
+    missing = required - set(df.columns)
+    if missing:
+        raise ValueError(
+            f"Occlusion manifest {path} missing required columns {sorted(missing)}"
+        )
+    valid_states = {"visible", "partial", "complete", "unknown"}
+    manifest: dict[tuple[int, int], str] = {}
+    for _, row in df.iterrows():
+        f_idx = int(row["frame_index"])
+        gt_id = int(row["gt_id"])
+        state = str(row["occlusion_state"]).strip().lower()
+        if state not in valid_states:
+            raise ValueError(
+                f"Invalid occlusion_state {state!r} in {path}; expected one of {sorted(valid_states)}"
+            )
+        manifest[(f_idx, gt_id)] = state
+    return manifest
+
+
+def _interpolate_box(box_a: Box, box_b: Box, alpha: float) -> Box:
+    x1 = int(round(box_a[0] + alpha * (box_b[0] - box_a[0])))
+    y1 = int(round(box_a[1] + alpha * (box_b[1] - box_a[1])))
+    x2 = int(round(box_a[2] + alpha * (box_b[2] - box_a[2])))
+    y2 = int(round(box_a[3] + alpha * (box_b[3] - box_a[3])))
+    if x2 <= x1:
+        x2 = x1 + 1
+    if y2 <= y1:
+        y2 = y1 + 1
+    return (x1, y1, x2, y2)
+
+
+def _compute_occlusion_metrics(
+    frame_cache: list[dict],
+    gt_to_pred_by_frame: dict[int, dict[int, int]],
+    matched_pred_idx_to_gt_by_frame: dict[int, dict[int, int]],
+    iou_threshold: float,
+    occlusion_manifest: Path | None,
+    occlusion_overlap_thresh: float,
+) -> dict:
+    """Compute occlusion-specific recovery, false-visible, and partial-occlusion metrics."""
+    manifest_map = (
+        _load_occlusion_manifest(occlusion_manifest)
+        if occlusion_manifest is not None
+        else None
+    )
+    protocol = "explicit_manifest" if manifest_map is not None else "proxy"
+
+    all_frame_indices = [int(fc["frame_index"]) for fc in frame_cache]
+    gt_visible_boxes: dict[int, dict[int, Box]] = defaultdict(dict)
+    for pos, fc in enumerate(frame_cache):
+        for gid, gbox in zip(fc["gt_ids"], fc["gt_boxes"]):
+            if gbox is not None:
+                gt_visible_boxes[int(gid)][pos] = gbox
+
+    all_gt_ids = set(gt_visible_boxes.keys())
+    if manifest_map is not None:
+        all_gt_ids.update(gid for _, gid in manifest_map.keys())
+    sorted_gt_ids = sorted(all_gt_ids)
+
+    gt_state: dict[tuple[int, int], str] = {}
+    gt_proxy_box: dict[tuple[int, int], Box | None] = {}
+
+    if manifest_map is not None:
+        for gid in sorted_gt_ids:
+            vis_positions = sorted(gt_visible_boxes.get(gid, {}).keys())
+            for pos, f_idx in enumerate(all_frame_indices):
+                vis_box = gt_visible_boxes.get(gid, {}).get(pos)
+                if (f_idx, gid) in manifest_map:
+                    st = manifest_map[(f_idx, gid)]
+                    gt_state[(f_idx, gid)] = st
+                    if vis_box is not None:
+                        gt_proxy_box[(f_idx, gid)] = vis_box
+                    elif st == "complete" and vis_positions:
+                        prev_pos = max((p for p in vis_positions if p < pos), default=None)
+                        next_pos = min((p for p in vis_positions if p > pos), default=None)
+                        if prev_pos is not None and next_pos is not None:
+                            f_a = all_frame_indices[prev_pos]
+                            f_b = all_frame_indices[next_pos]
+                            alpha = (f_idx - f_a) / (f_b - f_a) if f_b != f_a else 0.5
+                            gt_proxy_box[(f_idx, gid)] = _interpolate_box(
+                                gt_visible_boxes[gid][prev_pos],
+                                gt_visible_boxes[gid][next_pos],
+                                alpha,
+                            )
+                        else:
+                            gt_proxy_box[(f_idx, gid)] = None
+                elif vis_box is not None:
+                    gt_state[(f_idx, gid)] = "visible"
+                    gt_proxy_box[(f_idx, gid)] = vis_box
+    else:
+        # Proxy partial occlusion: visible GT frames with pairwise GT Box IoU >= threshold.
+        for pos, fc in enumerate(frame_cache):
+            f_idx = int(fc["frame_index"])
+            gids = fc["gt_ids"]
+            gboxes = fc["gt_boxes"]
+            for i, gid in enumerate(gids):
+                gbox_i = gboxes[i]
+                gt_proxy_box[(f_idx, int(gid))] = gbox_i
+                is_partial = False
+                if gbox_i is not None:
+                    for k, gbox_k in enumerate(gboxes):
+                        if i == k or gbox_k is None:
+                            continue
+                        if box_iou(gbox_i, gbox_k) >= occlusion_overlap_thresh:
+                            is_partial = True
+                            break
+                gt_state[(f_idx, int(gid))] = "partial" if is_partial else "visible"
+
+        # Proxy complete occlusion: interior GT gaps where interpolated box overlaps visible GT >= threshold.
+        for gid in sorted_gt_ids:
+            vis_positions = sorted(gt_visible_boxes.get(gid, {}).keys())
+            for idx in range(len(vis_positions) - 1):
+                pos_a = vis_positions[idx]
+                pos_b = vis_positions[idx + 1]
+                if pos_b <= pos_a + 1:
+                    continue
+                f_a = all_frame_indices[pos_a]
+                f_b = all_frame_indices[pos_b]
+                box_a = gt_visible_boxes[gid][pos_a]
+                box_b = gt_visible_boxes[gid][pos_b]
+                for pos in range(pos_a + 1, pos_b):
+                    f_gap = all_frame_indices[pos]
+                    alpha = (f_gap - f_a) / (f_b - f_a) if f_b != f_a else 0.5
+                    interp = _interpolate_box(box_a, box_b, alpha)
+                    overlaps_visible = any(
+                        other_box is not None and box_iou(interp, other_box) >= occlusion_overlap_thresh
+                        for other_box in frame_cache[pos]["gt_boxes"]
+                    )
+                    if overlaps_visible:
+                        gt_state[(f_gap, gid)] = "complete"
+                        gt_proxy_box[(f_gap, gid)] = interp
+                    else:
+                        gt_state[(f_gap, gid)] = "unknown"
+                        gt_proxy_box[(f_gap, gid)] = None
+
+    confirmed_complete_events = 0
+    recovered_identity_events = 0
+    reappearance_idsw = 0
+    false_visible_detections = 0
+    recovery_times: list[int] = []
+    bin_stats: dict[str, dict[str, int | float | None]] = {
+        "1-3": {"events": 0, "recovered": 0, "recovery_rate": None},
+        "4-10": {"events": 0, "recovered": 0, "recovery_rate": None},
+        ">10": {"events": 0, "recovered": 0, "recovery_rate": None},
+    }
+    failure_cases: list[dict] = []
+
+    for gid in sorted_gt_ids:
+        comp_positions = [
+            pos
+            for pos, f_idx in enumerate(all_frame_indices)
+            if gt_state.get((f_idx, gid)) == "complete"
+        ]
+        if not comp_positions:
+            continue
+        events: list[tuple[int, int]] = []
+        run_start = comp_positions[0]
+        run_end = comp_positions[0]
+        for p in comp_positions[1:]:
+            if p == run_end + 1:
+                run_end = p
+            else:
+                events.append((run_start, run_end))
+                run_start = p
+                run_end = p
+        events.append((run_start, run_end))
+
+        for ev_idx, (start_pos, end_pos) in enumerate(events):
+            confirmed_complete_events += 1
+            dur = end_pos - start_pos + 1
+            bin_key = "1-3" if dur <= 3 else ("4-10" if dur <= 10 else ">10")
+            bin_stats[bin_key]["events"] = int(bin_stats[bin_key]["events"]) + 1
+
+            pre_pred_id: int | None = None
+            for p in range(start_pos - 1, -1, -1):
+                f_prev = all_frame_indices[p]
+                if gt_state.get((f_prev, gid)) == "complete":
+                    continue
+                if gid in gt_to_pred_by_frame[f_prev]:
+                    pre_pred_id = gt_to_pred_by_frame[f_prev][gid]
+                    break
+
+            for p in range(start_pos, end_pos + 1):
+                f_occ = all_frame_indices[p]
+                occ_box = gt_proxy_box.get((f_occ, gid))
+                fc = frame_cache[p]
+                matched_pj_to_gt = matched_pred_idx_to_gt_by_frame[f_occ]
+                seen_false_pids: set[int] = set()
+                for pj, pid in enumerate(fc["pred_ids"]):
+                    if pid in seen_false_pids:
+                        continue
+                    pbox = fc["pred_boxes"][pj]
+                    matched_gt = matched_pj_to_gt.get(pj)
+                    is_own_id = pre_pred_id is not None and pid == pre_pred_id
+                    is_matched_self = matched_gt == gid
+                    is_unmatched_overlap = (
+                        matched_gt is None
+                        and occ_box is not None
+                        and pbox is not None
+                        and box_iou(occ_box, pbox) >= iou_threshold
+                    )
+                    if is_own_id or is_matched_self or is_unmatched_overlap:
+                        seen_false_pids.add(pid)
+                        false_visible_detections += 1
+                        failure_cases.append(
+                            {
+                                "type": "false_visible_during_complete_occlusion",
+                                "gt_id": int(gid),
+                                "frame_index": int(f_occ),
+                                "pred_id": int(pid),
+                            }
+                        )
+
+            next_ev_start = (
+                events[ev_idx + 1][0]
+                if ev_idx + 1 < len(events)
+                else len(all_frame_indices)
+            )
+            first_vis_after_pos: int | None = None
+            first_match_pos: int | None = None
+            for p in range(end_pos + 1, next_ev_start):
+                f_after = all_frame_indices[p]
+                st_after = gt_state.get((f_after, gid))
+                if st_after == "complete":
+                    continue
+                if first_vis_after_pos is None and (
+                    st_after in {"visible", "partial"} or p in gt_visible_boxes.get(gid, {})
+                ):
+                    first_vis_after_pos = p
+                if gid in gt_to_pred_by_frame[f_after]:
+                    first_match_pos = p
+                    break
+
+            if first_match_pos is not None:
+                post_pred_id = gt_to_pred_by_frame[all_frame_indices[first_match_pos]][gid]
+                if pre_pred_id is not None:
+                    if post_pred_id == pre_pred_id:
+                        recovered_identity_events += 1
+                        bin_stats[bin_key]["recovered"] = (
+                            int(bin_stats[bin_key]["recovered"]) + 1
+                        )
+                        ref_pos = (
+                            first_vis_after_pos
+                            if first_vis_after_pos is not None
+                            else (end_pos + 1)
+                        )
+                        ttr = max(
+                            0,
+                            all_frame_indices[first_match_pos] - all_frame_indices[ref_pos],
+                        )
+                        recovery_times.append(int(ttr))
+                    else:
+                        reappearance_idsw += 1
+                        failure_cases.append(
+                            {
+                                "type": "reappearance_idsw",
+                                "gt_id": int(gid),
+                                "start_frame": int(all_frame_indices[start_pos]),
+                                "end_frame": int(all_frame_indices[end_pos]),
+                                "duration": int(dur),
+                                "pre_pred_id": int(pre_pred_id),
+                                "post_pred_id": int(post_pred_id),
+                            }
+                        )
+                else:
+                    failure_cases.append(
+                        {
+                            "type": "no_prior_identity_before_occlusion",
+                            "gt_id": int(gid),
+                            "start_frame": int(all_frame_indices[start_pos]),
+                            "end_frame": int(all_frame_indices[end_pos]),
+                            "duration": int(dur),
+                            "pre_pred_id": None,
+                            "post_pred_id": int(post_pred_id),
+                        }
+                    )
+            elif first_vis_after_pos is not None or pre_pred_id is not None:
+                failure_cases.append(
+                    {
+                        "type": "unrecovered_after_occlusion",
+                        "gt_id": int(gid),
+                        "start_frame": int(all_frame_indices[start_pos]),
+                        "end_frame": int(all_frame_indices[end_pos]),
+                        "duration": int(dur),
+                        "pre_pred_id": int(pre_pred_id) if pre_pred_id is not None else None,
+                        "post_pred_id": None,
+                    }
+                )
+
+    for b_info in bin_stats.values():
+        ev_cnt = int(b_info["events"])
+        rec_cnt = int(b_info["recovered"])
+        b_info["recovery_rate"] = float(rec_cnt / ev_cnt) if ev_cnt > 0 else None
+
+    identity_recovery_rate = (
+        float(recovered_identity_events / confirmed_complete_events)
+        if confirmed_complete_events > 0
+        else None
+    )
+    mean_ttr = float(np.mean(recovery_times)) if recovery_times else None
+
+    # Partial occlusion subset metrics
+    partial_gt_count = 0
+    partial_tp = 0
+    partial_idsw = 0
+    partial_cooccur: dict[tuple[int, int], int] = defaultdict(int)
+    last_matched_for_gt: dict[int, int] = {}
+
+    for fc in frame_cache:
+        f_idx = int(fc["frame_index"])
+        gt_matches = gt_to_pred_by_frame[f_idx]
+        for gid in fc["gt_ids"]:
+            gid_int = int(gid)
+            is_part = gt_state.get((f_idx, gid_int)) == "partial"
+            if is_part:
+                partial_gt_count += 1
+            if gid_int in gt_matches:
+                pid = gt_matches[gid_int]
+                if is_part:
+                    partial_tp += 1
+                    partial_cooccur[(gid_int, pid)] += 1
+                    if (
+                        gid_int in last_matched_for_gt
+                        and last_matched_for_gt[gid_int] != pid
+                    ):
+                        partial_idsw += 1
+                        failure_cases.append(
+                            {
+                                "type": "partial_occlusion_idsw",
+                                "gt_id": gid_int,
+                                "frame_index": f_idx,
+                                "pre_pred_id": int(last_matched_for_gt[gid_int]),
+                                "post_pred_id": int(pid),
+                            }
+                        )
+                last_matched_for_gt[gid_int] = pid
+
+    partial_recall = (
+        float(partial_tp / partial_gt_count) if partial_gt_count > 0 else None
+    )
+    if partial_gt_count == 0:
+        partial_idf1: float | None = None
+    elif not partial_cooccur:
+        partial_idf1 = 0.0
+    else:
+        p_gids = sorted({g for g, _ in partial_cooccur})
+        p_pids = sorted({p for _, p in partial_cooccur})
+        p_cost = np.zeros((len(p_gids), len(p_pids)), dtype=np.float64)
+        for i, g in enumerate(p_gids):
+            for j, p in enumerate(p_pids):
+                p_cost[i, j] = -float(partial_cooccur.get((g, p), 0))
+        pr_ind, pc_ind = linear_sum_assignment(p_cost)
+        idtp_p = int(
+            sum(
+                partial_cooccur.get((p_gids[r], p_pids[c]), 0)
+                for r, c in zip(pr_ind, pc_ind)
+            )
+        )
+        denom_p = partial_gt_count + partial_tp
+        partial_idf1 = float((2 * idtp_p) / denom_p) if denom_p > 0 else 0.0
+
+    return {
+        "occlusion_protocol": protocol,
+        "occlusion_overlap_thresh": float(occlusion_overlap_thresh),
+        "confirmed_complete_occlusion_events": int(confirmed_complete_events),
+        "recovered_identity_events": int(recovered_identity_events),
+        "identity_recovery_rate": identity_recovery_rate,
+        "mean_time_to_recovery_frames": mean_ttr,
+        "reappearance_idsw": int(reappearance_idsw),
+        "false_visible_detections_during_complete_occlusion": int(
+            false_visible_detections
+        ),
+        "duration_bins": bin_stats,
+        "partial_occlusion_frames": int(partial_gt_count),
+        "partial_occlusion_idf1": partial_idf1,
+        "partial_occlusion_recall": partial_recall,
+        "partial_occlusion_idsw": int(partial_idsw),
+        "failure_cases": failure_cases,
+    }
 
 
 def _hungarian_match(
@@ -197,6 +619,8 @@ def evaluate_multi(
     iou_threshold: float = 0.5,
     *,
     return_frames: bool = False,
+    occlusion_manifest: Path | None = None,
+    occlusion_overlap_thresh: float = 0.20,
 ) -> dict | tuple[dict, pd.DataFrame]:
     """Evaluate multi-person tracking & segmentation outputs against MOTS ground truth."""
     if not 0.0 < iou_threshold <= 1.0:
@@ -210,6 +634,10 @@ def evaluate_multi(
 
     processing_fps, mean_frame_time_s, per_frame_time = _load_timing(run_dir)
     pred_rows_by_frame = _load_prediction_rows(run_dir)
+    all_pred_rows_by_frame = _load_prediction_rows(run_dir, include_prediction_only=True)
+    prediction_only_count = sum(
+        1 for rows in all_pred_rows_by_frame.values() for r in rows if r.get("is_prediction_only")
+    )
 
     masks_dir = run_dir / "masks"
     has_pred_masks = masks_dir.is_dir() and any(masks_dir.glob("*.png"))
@@ -361,7 +789,9 @@ def evaluate_multi(
                 "frame_index": f_idx,
                 "frame_num_1based": int(frame_gt.frame_num_1based),
                 "gt_ids": gt_ids,
+                "gt_boxes": gt_boxes,
                 "pred_ids": pred_ids,
+                "pred_boxes": pred_boxes,
                 "iou_mat": iou_mat,
                 "box_iou_mat": box_iou_mat,
                 "pred_ignore_fracs": pred_ignore_fracs,
@@ -382,6 +812,8 @@ def evaluate_multi(
     cooccur: dict[tuple[int, int], int] = defaultdict(int)
     pred_total_counts: dict[int, int] = defaultdict(int)
     per_frame_rows: list[dict] = []
+    gt_to_pred_by_frame: dict[int, dict[int, int]] = defaultdict(dict)
+    matched_pred_idx_to_gt_by_frame: dict[int, dict[int, int]] = defaultdict(dict)
 
     for fc in frame_cache:
         f_idx = fc["frame_index"]
@@ -404,6 +836,8 @@ def evaluate_multi(
         for gi, pj in matches:
             gid = gt_ids[gi]
             pid = pred_ids[pj]
+            gt_to_pred_by_frame[f_idx][int(gid)] = int(pid)
+            matched_pred_idx_to_gt_by_frame[f_idx][int(pj)] = int(gid)
             pred_total_counts[pid] += 1
             cooccur[(gid, pid)] += 1
 
@@ -566,6 +1000,16 @@ def evaluate_multi(
             else:
                 new_delays.append(t_first_match - t_first_gt)
 
+    occlusion_metrics = _compute_occlusion_metrics(
+        frame_cache=frame_cache,
+        gt_to_pred_by_frame=gt_to_pred_by_frame,
+        matched_pred_idx_to_gt_by_frame=matched_pred_idx_to_gt_by_frame,
+        iou_threshold=float(iou_threshold),
+        occlusion_manifest=occlusion_manifest,
+        occlusion_overlap_thresh=float(occlusion_overlap_thresh),
+    )
+    occlusion_metrics["prediction_only_rows"] = int(prediction_only_count)
+
     report = {
         "matching_mode": matching_mode,
         "iou_threshold": float(iou_threshold),
@@ -608,6 +1052,7 @@ def evaluate_multi(
             "gt_tracks_evaluated": len(unique_gt_ids),
             "gt_instances_evaluated": int(total_gt_instances),
         },
+        "occlusion_metrics": occlusion_metrics,
     }
 
     if return_frames:

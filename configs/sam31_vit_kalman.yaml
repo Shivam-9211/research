@@ -1,0 +1,90 @@
+# Configuration for SAM 3.1 + ViT-B/16 + Kalman Filter Research Pipeline
+
+device: auto
+
+sam31:
+  version: sam3.1
+  checkpoint_path: models/sam3.1_multiplex.pt
+  bpe_path: null
+  text_prompt: person
+  min_score: 0.25
+  min_mask_area: 16
+  dup_mask_iou_thresh: 0.50
+  dup_containment_thresh: 0.70
+  rediscovery_interval: 0
+  use_cpu_offload: false
+  use_fa3: null
+  max_objects: null
+  default_fps: 30.0
+
+vit:
+  crop_mode: direct_resize
+  min_crop_w: 8
+  min_crop_h: 8
+  min_mask_area: 16
+  batch_size: 16
+  ema_alpha: 0.15
+  gallery_size: 8
+  overlap_freeze_thresh: 0.20
+  min_update_confidence: 0.50
+  min_area_ratio: 0.55
+  baseline_area_ema_alpha: 0.10
+
+kalman:
+  dt_default: 1.0
+  pos_process_std: 2.0
+  size_process_std: 1.0
+  vel_process_std: 1.5
+  size_vel_process_std: 0.5
+  pos_meas_std: 4.0
+  size_meas_std: 4.0
+  init_pos_std: 10.0
+  init_size_std: 10.0
+  init_vel_std: 25.0
+  init_size_vel_std: 10.0
+  partial_meas_noise_scale: 4.0
+  mahalanobis_gate: 13.28
+  min_box_size: 2.0
+  cov_min_eig: 1.0e-6
+  cov_max_diag: 1.0e+8
+
+tracker:
+  ablation_mode: E
+  w_iou: 0.40
+  w_app: 0.35
+  w_motion: 0.25
+  sam_id_bonus: 0.05
+  min_association_score: 0.30
+  min_iou_gate: 0.10
+  max_center_dist_norm: 1.5
+  acceptance_threshold: 0.70
+  reid_threshold: 0.75
+  ambiguity_margin: 0.05
+  mahalanobis_gate: 13.28
+  continuity_frames: 5
+  occlusion_overlap_thresh: 0.20
+  partial_area_drop_ratio: 0.55
+  occlusion_patience: 15
+  lost_after: 3
+  max_lost_frames: 30
+  confirm_frames: 2
+  confirm_high_conf: 0.55
+  tentative_max_missed: 2
+  exit_border_px: 15
+  exit_border_frames: 3
+  dup_mask_iou_thresh: 0.35
+  dup_containment_thresh: 0.65
+  dup_box_iou_thresh: 0.50
+
+ablation:
+  default_mode: E
+  modes:
+    - A
+    - B
+    - C
+    - D
+    - E
+
+evaluation:
+  iou_threshold: 0.50
+  occlusion_overlap_thresh: 0.20

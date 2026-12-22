@@ -118,6 +118,14 @@ MULTI_CSV_COLUMNS = [
     "association_score",
 ]
 
+SAM31_CSV_COLUMNS = MULTI_CSV_COLUMNS + [
+    "sam_obj_id",
+    "observation_source",
+    "is_prediction_only",
+    "occlusion_level",
+    "mahalanobis_d2",
+]
+
 RUN_ARTIFACT_FILES = (
     "annotated.mp4",
     "tracking.csv",
@@ -238,10 +246,21 @@ def _priority_key(obs: Any) -> tuple[float, float, int]:
 class MultiFrameOutput:
     """Multi-person output writer producing annotated.mp4, CSV, JSON, and 16-bit PNG masks."""
 
-    def __init__(self, directory: Path, info: VideoInfo, save_masks: bool = False):
+    def __init__(
+        self,
+        directory: Path,
+        info: VideoInfo,
+        save_masks: bool = False,
+        schema_mode: str = "legacy",
+    ):
+        if schema_mode not in ("legacy", "sam31"):
+            raise ValueError(
+                f"schema_mode must be 'legacy' or 'sam31', got {schema_mode!r}"
+            )
         self.directory = Path(directory)
         self.info = info
         self.save_masks = bool(save_masks)
+        self.schema_mode = schema_mode
         self.resources = ExitStack()
         self._json_frames: list[dict[str, Any]] = []
         self._seen_ids: set[int] = set()
@@ -262,7 +281,9 @@ class MultiFrameOutput:
                 (self.directory / "tracking.csv").open("w", newline="", encoding="utf-8")
             )
             self.csv = csv.writer(stream)
-            self.csv.writerow(MULTI_CSV_COLUMNS)
+            self.csv.writerow(
+                SAM31_CSV_COLUMNS if self.schema_mode == "sam31" else MULTI_CSV_COLUMNS
+            )
             self.video = video
             masks_dir = self.directory / "masks"
             if masks_dir.is_dir():
@@ -277,6 +298,7 @@ class MultiFrameOutput:
     def __exit__(self, *args: Any) -> bool:
         try:
             payload = {
+                "schema_version": "2.0-sam31" if self.schema_mode == "sam31" else "1.0",
                 "video_info": {**asdict(self.info), "duration": self.info.duration},
                 "frames": self._json_frames,
             }
@@ -321,6 +343,8 @@ class MultiFrameOutput:
         # Draw masks first (translucent overlay), then boxes/labels on top
         expected_hw = (self.info.height, self.info.width)
         for obs in track_list:
+            if bool(getattr(obs, "is_prediction_only", False)):
+                continue
             if obs.mask is not None and np.any(obs.mask):
                 m = obs.mask.astype(bool, copy=False)
                 if m.shape != expected_hw:
@@ -335,9 +359,10 @@ class MultiFrameOutput:
         for obs in track_list:
             tid = int(obs.track_id)
             state_str = _state_name(obs.state)
+            is_pred_only = bool(getattr(obs, "is_prediction_only", False))
             color = _track_color_bgr(tid)
             x1, y1, x2, y2 = (int(v) for v in obs.box)
-            if state_str == "OCCLUDED":
+            if is_pred_only or state_str == "OCCLUDED":
                 box_color = tuple(int(c * 0.55) for c in color)
                 thickness = 1
             else:
@@ -352,9 +377,14 @@ class MultiFrameOutput:
                 thickness,
             )
 
-            label = f"ID:{tid} {state_str}"
-            if obs.confidence is not None:
-                label += f" {obs.confidence:.2f}"
+            if is_pred_only:
+                label = f"ID:{tid} OCCLUDED (PRED)"
+                text_color = box_color
+            else:
+                label = f"ID:{tid} {state_str}"
+                if obs.confidence is not None:
+                    label += f" {obs.confidence:.2f}"
+                text_color = color
             text_y = max(16, y1 - 6)
             cv2.putText(
                 image,
@@ -372,71 +402,95 @@ class MultiFrameOutput:
                 (max(0, x1), text_y),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.5,
-                color,
+                text_color,
                 1,
                 cv2.LINE_AA,
             )
 
-            self.csv.writerow(
-                [
-                    int(frame_index),
-                    ts,
-                    tid,
-                    obs.confidence,
-                    obs.similarity_score,
-                    obs.second_best_similarity,
-                    state_str,
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    int(obs.mask_area),
-                    processing_time,
-                    fps,
-                    obs.mask_iou_score,
-                    obs.motion_score,
-                    obs.association_score,
-                ]
-            )
-            json_tracks.append(
-                {
-                    "track_id": tid,
-                    "tracking_state": state_str,
-                    "detection_confidence": (
-                        float(obs.confidence) if obs.confidence is not None else None
-                    ),
-                    "similarity_score": (
-                        float(obs.similarity_score)
-                        if obs.similarity_score is not None
-                        else None
-                    ),
-                    "second_best_similarity": (
-                        float(obs.second_best_similarity)
-                        if obs.second_best_similarity is not None
-                        else None
-                    ),
-                    "x1": x1,
-                    "y1": y1,
-                    "x2": x2,
-                    "y2": y2,
-                    "mask_area": int(obs.mask_area),
-                    "mask_iou_score": (
-                        float(obs.mask_iou_score)
-                        if obs.mask_iou_score is not None
-                        else None
-                    ),
-                    "motion_score": (
-                        float(obs.motion_score)
-                        if obs.motion_score is not None
-                        else None
-                    ),
-                    "association_score": (
-                        float(obs.association_score)
-                        if obs.association_score is not None
-                        else None
-                    ),
-                }
-            )
+            mask_area_val = 0 if is_pred_only else int(obs.mask_area)
+            csv_row: list[Any] = [
+                int(frame_index),
+                ts,
+                tid,
+                obs.confidence,
+                obs.similarity_score,
+                obs.second_best_similarity,
+                state_str,
+                x1,
+                y1,
+                x2,
+                y2,
+                mask_area_val,
+                processing_time,
+                fps,
+                obs.mask_iou_score,
+                obs.motion_score,
+                obs.association_score,
+            ]
+            if self.schema_mode == "sam31":
+                sam_obj_id_val = getattr(obs, "sam_obj_id", None)
+                d2_val = getattr(obs, "mahalanobis_d2", None)
+                csv_row.extend(
+                    [
+                        int(sam_obj_id_val) if sam_obj_id_val is not None else None,
+                        getattr(obs, "observation_source", None),
+                        is_pred_only,
+                        getattr(obs, "occlusion_level", None),
+                        float(d2_val) if d2_val is not None else None,
+                    ]
+                )
+            self.csv.writerow(csv_row)
+
+            json_entry: dict[str, Any] = {
+                "track_id": tid,
+                "tracking_state": state_str,
+                "detection_confidence": (
+                    float(obs.confidence) if obs.confidence is not None else None
+                ),
+                "similarity_score": (
+                    float(obs.similarity_score)
+                    if obs.similarity_score is not None
+                    else None
+                ),
+                "second_best_similarity": (
+                    float(obs.second_best_similarity)
+                    if obs.second_best_similarity is not None
+                    else None
+                ),
+                "x1": x1,
+                "y1": y1,
+                "x2": x2,
+                "y2": y2,
+                "mask_area": mask_area_val,
+                "mask_iou_score": (
+                    float(obs.mask_iou_score)
+                    if obs.mask_iou_score is not None
+                    else None
+                ),
+                "motion_score": (
+                    float(obs.motion_score)
+                    if obs.motion_score is not None
+                    else None
+                ),
+                "association_score": (
+                    float(obs.association_score)
+                    if obs.association_score is not None
+                    else None
+                ),
+            }
+            if self.schema_mode == "sam31" or hasattr(obs, "is_prediction_only"):
+                sam_obj_id_val = getattr(obs, "sam_obj_id", None)
+                d2_val = getattr(obs, "mahalanobis_d2", None)
+                json_entry.update(
+                    {
+                        "sam_obj_id": int(sam_obj_id_val) if sam_obj_id_val is not None else None,
+                        "observation_source": getattr(obs, "observation_source", None),
+                        "is_prediction_only": is_pred_only,
+                        "occlusion_level": getattr(obs, "occlusion_level", None),
+                        "mahalanobis_d2": float(d2_val) if d2_val is not None else None,
+                    }
+                )
+            json_tracks.append(json_entry)
 
         fps_display = fps if fps is not None else 0.0
         hud = f"Frame {frame_index} | Active {len(track_list)} | Total IDs {resolved_total} | {_format_fps(fps_display)} FPS"
@@ -460,6 +514,8 @@ class MultiFrameOutput:
                 (self.info.height, self.info.width), dtype=np.uint16
             )
             for obs in sorted(track_list, key=_priority_key):
+                if bool(getattr(obs, "is_prediction_only", False)):
+                    continue
                 if obs.mask is not None and np.any(obs.mask):
                     tid_int = int(obs.track_id)
                     if not (1 <= tid_int <= 65535):

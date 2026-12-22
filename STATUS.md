@@ -1,30 +1,62 @@
-# Project status
+# Project Status
 
-Updated 21 December 2026.
+Updated 22 December 2026 (`research/sam31-vit-kalman`).
 
-- **Goal** — Track multiple people continuously in a video, discover newly entering people on every frame, segment and propagate masks with SAM 2.1, and evaluate on MOTSChallenge.
-- **Estimated implementation progress** — **100% complete, 0% remaining blockers** (45% single-person baselines + 15% M1 + 15% M2 + 10% M3 + 10% M4 + 5% M5), plus completed code-review, bug-fixing, recall-improvement, and live-preview readiness audit (21 December 2026). See [PROGRESS.md](PROGRESS.md) for details.
-- **Hardware & environment** — Windows CPU-only (`Windows-10-10.0.26300-SP0`, `Intel64 Family 6 Model 186 Stepping 2`, `Python 3.10.11`, `torch==2.5.1+cpu`, `cuda_available=False`, `torchvision==0.20.1+cpu`, `ultralytics==8.3.95`, `scipy==1.15.3`, `pandas==2.2.3`, `opencv-python==4.11.0`, `12` CPU threads, `15.68 GiB` total RAM).
-- **Working components & test status** —
-  - Three single-person baselines (`A`, `B`, `C`) and single-person evaluation remain intact.
-  - **M1 complete**: `src/multi_association.py`, `src/multi_tracker.py` (`NEW`, `TRACKED`, `OCCLUDED`, `LOST`, `REENTERED`, `EXITED`, `ExitedTrackGallery`), `configs/default.yaml` (`multi_person:` section), and 11 unit/lifecycle tests (`tests/test_multi_tracker.py`).
-  - **M2 complete**: `src/multi_sam.py` (`FrameSource`, bounded-LRU `StreamingFrameStore`, single-pass Hiera backbone sharing `MultiPersonSAMRunner`), `src/tracking_output.py` (`MultiFrameOutput`, `plot_multi_tracking` generating `annotated.mp4`, 17-column `tracking.csv`, `tracking.json`, 16-bit `masks/{t:06d}.png`, 3-panel `tracking.png`), `src/main.py` (`run_multi` / `track-multi` CLI), and 6 smoke tests (`tests/test_multi_smoke.py`).
-  - **M3 complete**: `src/mots_dataset.py` (16-bit PNG + pure-Python COCO RLE adapter, verified `0` pixel mismatches across `431` class-2 pedestrian instances on `0005` frames), `src/metrics_multi.py` + `src/evaluate.py --multi` (Mask IoU, Box IoU, Precision/Recall/F1, IDF1, HOTA/DetA/AssA, IDSW, new-person detection delay, FPS, `10000` ignore-region handling), and 7 unit tests (`tests/test_mots_and_metrics.py`).
-  - **M4 complete**:
-    - `src/tune.py` (`results/tuning/tuning_results.json`, `results/tuning/best_config.yaml`): cached train clips `0005` `[0:30]`, `0005` `[100:130]`, `0002` `[0:20]` (`cache_time_s=230.32s`). Coordinate search top train candidate (`candidate_1`: `yolo_confidence=0.20, sam_only_patience=2`) improved train replay (`HOTA=0.5857, IDF1=0.6455, IDSW=6` vs `default` `HOTA=0.5754, IDF1=0.6300, IDSW=3`), but on `0009` `[0:30]` validation `pretrained_default` (`HOTA=0.7358, IDF1=0.8636, MaskIoU=0.8549, IDSW=4`) outperformed `candidate_1`/`candidate_2`/`candidate_3` (`HOTA=0.6995, IDF1=0.8109, MaskIoU=0.8514, IDSW=5`). `best_config.yaml` therefore selected `pretrained_default` (`configs/default.yaml`).
-    - `src/finetune.py` (`results/finetune/finetune_history.json`, `models/sam2.1_hiera_tiny_mots_finetuned.pt`): froze `image_encoder`, trained `11,736,165` / `38,962,498` parameters (`sam_mask_decoder`, `memory_attention`, `memory_encoder`, `obj_ptr_proj`, `obj_ptr_tpos_proj`, `no_obj_embed_spatial`, `no_obj_ptr`) with `AdamW(lr=2e-5, weight_decay=1e-4)`, `epochs=2`, `window_len=4`, `max_instances=2` over 8 train windows (`6` from `0005`, `2` from `0002`) and 3 val windows (`0009`), reducing `0009` `val_loss` from `0.0682` (epoch 0) -> `0.0659` (epoch 1) -> `0.0629` (epoch 2, `807.0s` total) and passing `weights_only=True` reload verification.
-    - 3-way end-to-end comparison (`results/comparison/comparison_summary.json`, `frames 0..29`, `iou_threshold=0.5`; `pretrained_tuned` deduplicated to `pretrained_default` since `best_config.yaml` selected `configs/default.yaml`):
-      - `0009` validation (`7` GT tracks, `200` instances, `1920x1080`): `finetuned_tuned` improved over `pretrained_default` on `HOTA` (`0.7447` vs `0.7358`), `IDF1` (`0.8721` vs `0.8636`), `Prec` (`0.8109` vs `0.8042`), `F1` (`0.8813` vs `0.8773`), and `IDSW` (`2` vs `4`) at `Rec=0.9650`, `MaskIoU=0.8539` vs `0.8549`, `FPS=0.0405` vs `0.0414`.
-      - `0011` held-out test (`17` GT tracks, `397` instances, `1920x1080`): `finetuned_tuned` achieved `HOTA=0.7024` vs `0.7018`, `IDF1=0.7817`, `MaskIoU=0.8875`, `Prec=0.9961`, `Rec=0.6474`, `F1=0.7847`, `IDSW=0`, `Delay=3.0` (`2` undetected new GT tracks), `FPS=0.0377` vs `0.0394`.
-  - **M5 complete**: Original suite (`47 passed`), extended after the 21 December 2026 code review & bug-fix audit to **`58 passed, 14 warnings`** (`+11` regression tests in `tests/test_review_regressions.py`), plus `py_compile`, Git hygiene audit, and full documentation update.
-  - **Code review & testing-readiness audit (21 December 2026)**:
-    - Fixed confirmed bugs: missing direct `scipy==1.15.3` dependency (`requirements.txt`), box-over-mask duplicate suppression (`src/multi_association.py`), missing-appearance score collapse (`src/multi_association.py`), stale `last_motion_frame` velocity `dt` after SAM-only propagation and SAM-only overlap collision check (`src/multi_tracker.py`), `NaN`/`inf` `default_fps` validation + unbounded `mask_inputs_per_obj`/`point_inputs_per_obj`/`frames_tracked_per_obj` growth + `inference_mode` (`src/multi_sam.py`), stale files on reused output directories + `uint16`/mask-shape guards + sub-1.0 FPS HUD formatting (`src/tracking_output.py`, `src/main.py`, `src/tune.py`), 100%-ignored GT instance handling + duplicate `(frame_index, track_id)` detection (`src/metrics_multi.py`), `.jpeg` glob parity (`src/mots_dataset.py`), `TEST_SEQS` leakage guards (`src/tune.py`, `src/finetune.py`), and `epoch0_val` checkpoint floor + actual JPEG frame stems (`src/finetune.py`).
-    - Added `--preview` (resizable OpenCV window; `Q`/`Esc`/close exits preview safely while continuing to save `annotated.mp4`) and `--input-fps` (applies to image directories such as `14` FPS for MOTSChallenge `0005`; preserves original metadata FPS for video files) to `track-multi` (`src/main.py`, `src/tracking_output.py`).
-    - Investigated held-out `0011` recall (`64.74%`): missed GT instances had median height `42 px` / area `963 px` (vs `329 px` / `15,481 px` matched). Validated `yolo_image_size: 1280` strictly on train (`0005`, `0002`) and val (`0009`), updated `configs/default.yaml` and `results/tuning/best_config.yaml`, and verified end-to-end with `models/sam2.1_hiera_tiny_mots_finetuned.pt`:
-      - `0009` validation (`[0:30]`, `1920x1080`): `HOTA=0.8324` (`+0.0877`), `IDF1=0.9507` (`+0.0786`), `MaskIoU=0.8677` (`+0.0138`), `Prec=0.9417` (`+0.1308`), `Rec=0.9700` (`+0.0050`), `F1=0.9557`, `IDSW=1` (was `2`), `Delay=4.0`, `FPS=0.0445` (`22.48 s/frame`).
-      - `0011` held-out test (`[0:30]`, `1920x1080`): **`Rec=0.8262`** (up from `0.6474`, `+17.9 pp`, FN `140 -> 69`), `Prec=0.9647` (was `0.9961`), `F1=0.8901` (`+10.5 pp`), `IDF1=0.8820` (`+10.0 pp`), `HOTA=0.7600` (`+5.8 pp`), `MaskIoU=0.8750`, `IDSW=3` (was `0`), `Delay=4.0` (`2` undetected), `FPS=0.0291` (`34.40 s/frame`).
-- **Dataset** — MOTSChallenge training bundle acquired and locally validated under `data/raw/MOTSChallenge/` (`2,862` RGB JPEG frames, `2,862` 16-bit PNG masks, `228` pedestrian tracks, `4` `instances_txt/*.txt` files, `0` mismatches). Split: `0005` and `0002` train, `0009` validation, `0011` held-out test.
-- **Remaining blockers (0%)** — None. Optional future work (e.g., CUDA GPU acceleration, full-sequence evaluation beyond 30-frame CPU clips, or upgrading from YOLOv8n to improve small/crowded pedestrian recall on `0011`) is noted in [REMAINING.md](REMAINING.md) and [docs/limitations.md](docs/limitations.md).
-- **GitHub** — Existing baseline changes are in [draft PR #1](https://github.com/Shivam-9211/research/pull/1).
+This repository maintains **two clearly separated tracks**:
+1. **New Research Architecture (`research/sam31-vit-kalman`)**: SAM 3.1 (`"person"` + Object Multiplex) + ViT-B/16 (`768`-D) + per-person 8-state Kalman filter + occlusion-adaptive Hungarian association + Ablations A–E + occlusion-specific evaluation.
+2. **Legacy Baseline (`main` at `a5e3cdc`)**: Preserved intact (`YOLOv8n + SAM 2.1 Tiny + ResNet-18` single-person `A`/`B`/`C` and multi-person `track-multi`, `src.tune`, `src.finetune`, historical MOTSChallenge benchmarks).
 
-See [completed work](COMPLETED.md), [remaining work](REMAINING.md), [PROGRESS.md](PROGRESS.md), and [dataset setup](docs/dataset_setup.md).
+---
+
+## 1. New Research Architecture (`research/sam31-vit-kalman`) — Verified Status
+
+- **Code & CPU-Verified Test Implementation — Complete (Milestones MS-1 through MS-5):**
+  - **MS-1 (`src/kalman_filter.py`, `src/vit_features.py`):** 8-state Kalman filter (`PersonKalmanFilter`, `KalmanConfig`, `KalmanPrediction`, Joseph-form covariance update, `np.linalg.solve` innovation, Mahalanobis gating, `predict_only`, `reset_state`) and ViT-B/16 appearance module (`ViTFeatureExtractor`, `AppearanceMemory` anchor/EMA/gallery with overlap/confidence/area-drop contamination protection, `extract_masked_rgb_crop`, `prepare_vit_tensor`). Verified `10/10` Kalman tests + `11/11` ViT tests.
+  - **MS-2 (`src/sam31_backend.py`, `configs/sam31_vit_kalman.yaml`, `requirements-sam31.txt`):** Official SAM 3.1 Object Multiplex wrapper (`Sam31VideoBackend`, `build_sam3_predictor(version="sam3.1")`, forward-only `propagate_in_video`, clip-relative 0-based `Sam31FrameSource`, `Sam31ObservationCache`, `decode_sam31_outputs`, `preflight_sam31`, strict `Sam31UnavailableError` with zero fallback). Verified `8/8` backend tests.
+  - **MS-3 (`src/sam31_tracker.py`):** `Sam31Tracker`, `Sam31TrackerConfig`, `Sam31TrackObservation`, bidirectional `sam_to_research_id` / `research_to_sam_id` maps, Ablations A–E, Stage-1 adaptive Hungarian fusion, Stage-2 `LOST`/`ExitedTrackGallery` recovery, border exit, and `OCCLUDED` `is_prediction_only=True` (`mask=None`) isolation. Verified `13/13` tracker tests (`tests/test_sam31_tracker.py`).
+  - **MS-4 (`src/tracking_output.py`, `src/metrics_multi.py`, `src/evaluate.py`, `src/main.py`):** `SAM31_CSV_COLUMNS` (22 columns), `tracking.json` `schema_version="2.0-sam31"`, prediction-only visualization isolation (`masks/{t:06d}.png` never painted for occluded predictions), `evaluate_multi` skipping `is_prediction_only=True` from visible detection counts, proxy & `--occlusion-manifest` occlusion recovery metrics, `preflight-sam31`, `track-sam31`, and `ablate-sam31` CLI commands. Verified `6 passed, 1 skipped` integration tests (`tests/test_sam31_integration.py`, incl. AST + clean-subprocess import isolation).
+  - **Gate 2 Empirical Challenger Fixes (`src/sam31_tracker.py`, `src/sam31_backend.py`, `src/kalman_filter.py`, `src/vit_features.py`):** Fixed active `sam_obj_id` duplicate-spawn/ID-theft when Stage-1 misses an active track, calibrated Mode E 4-DOF partial-occlusion motion scoring/gating (`exp(-d2 / (8.0 * gate_scale))` and adaptive `eff_min_score`), resolved stringified `Literal` annotations in `preflight_sam31` (`from __future__ import annotations`), and made `KalmanConfig.from_dict` / `ViTFeatureConfig.from_dict` ignore `None` overrides. Verified `4/4` regression tests (`tests/test_sam31_challenger_regressions.py`) + `1` targeted unit assertion (`test_step5_active_sam_id_ownership_prevents_duplicate_spawn`). Total SAM 3.1 suite: **`52 passed, 1 skipped`**; full repo suite: **`122 passed, 2 skipped`**.
+  - **MS-5 (`notebooks/sam31_colab_setup.ipynb`, `docs/sam31_setup.md`, repo docs):** Valid `nbformat 4.5` Colab GPU setup notebook (empty unexecuted outputs), isolated GPU setup guide, and full documentation separation between legacy baseline and new research pipeline.
+
+- **Local Hardware & SAM 3.1 Preflight Check (Directly Observed 22 December 2026):**
+  - **Hardware:** `Windows-10-10.0.26300-SP0`, `12` logical CPUs, `15.68 GiB` RAM, **`NVIDIA GeForce RTX 3050 4GB Laptop GPU`** (`4096 MiB` VRAM, NVIDIA Driver `566.07`).
+  - **Python Environments:**
+    - Legacy `.venv`: Python `3.10.11`, `torch==2.5.1+cpu`, `torchvision==0.20.1+cpu`, `cuda_available=False`, `ultralytics==8.3.95`, `scipy==1.15.3`, `pandas==2.2.3`, `opencv-python==4.11.0.86`, `pytest==8.3.5`.
+    - System `py -3.13`: Python `3.13.7`, `torch==2.15.0+cpu`, `torchvision==0.29.2+cpu`, `cuda_available=False`.
+  - **Preflight Command (`.\.venv\Scripts\python.exe -m src.main preflight-sam31 --config configs\sam31_vit_kalman.yaml`):** Exited with code **`2`** (`ready_for_gpu_inference: false`). Missing prerequisites:
+    1. Python `>= 3.12` (found `3.10.11` in `.venv`)
+    2. PyTorch `>= 2.7` (found `2.5.1+cpu`)
+    3. CUDA GPU runtime (`torch.cuda.is_available()` is `False`)
+    4. PyTorch CUDA build `>= 12.6` (found `none`)
+    5. `sam3` (`facebookresearch/sam3`) not installed
+    6. Checkpoint missing at `models/sam3.1_multiplex.pt`
+    7. `HF_TOKEN` / `HUGGINGFACE_HUB_TOKEN` not configured for gated `facebook/sam3.1` download
+  - **VRAM Note:** Even with CUDA wheels installed, the local RTX 3050 has only `4096 MiB` VRAM, which is expected to be insufficient for SAM 3.1 Object Multiplex without OOM. Real GPU runs must execute on a supported >=16 GiB GPU host or Google Colab (`notebooks/sam31_colab_setup.ipynb`).
+
+- **Scientific / Real-GPU Evaluation Status — Pending (Unverified on Real GPU):**
+  - Real SAM 3.1 GPU smoke test (`pytest -m gpu_smoke`) — **Pending** (skipped locally)
+  - MOTSChallenge `0005` 10–30 frame real SAM 3.1 GPU smoke run — **Pending**
+  - MOTSChallenge `0009` (525 frames) & `0005`/`0002` real SAM 3.1 runs + Ablations A–E — **Pending**
+  - Held-out MOTSChallenge `0011` (900 frames) real SAM 3.1 evaluation (after validation freeze) — **Pending**
+  - MOSEv2 primary occlusion dataset acquisition & person-category adaptation — **Pending** (setup disarmed)
+  - Optional later-stage ViT Re-ID / SAM 3.1 fine-tuning — **Pending**
+
+---
+
+## 2. Legacy Baseline (`main` — YOLOv8n + SAM 2.1 Tiny + ResNet-18) — Preserved Historical Record
+
+- **Implementation Status:** **100% complete** across single-person baselines (`A`, `B`, `C`), `track-multi`, `src.tune`, `src.finetune`, and MOTSChallenge evaluation (`61 passed` in legacy regression suite).
+- **Historical Verified MOTSChallenge Benchmarks (`21 December 2026`, Windows CPU-only, `0..29` 30-frame clips, `iou_threshold=0.5`, fine-tuned SAM 2.1 Tiny + `yolo_image_size: 1280`):**
+  - `0009` validation (`[0:30]`, `1920x1080`, `7` tracks, `200` instances): `HOTA=0.8324` (`DetA=0.7874`, `AssA=0.8912`), `IDF1=0.9507`, `MaskIoU=0.8677`, `BoxIoU=0.9201`, `Prec=0.9417`, `Rec=0.9700`, `F1=0.9557`, `IDSW=1`, `Delay=4.0`, `FPS=0.0445` (`22.48 s/frame`).
+  - `0011` held-out (`[0:30]`, `1920x1080`, `17` tracks, `397` instances): `HOTA=0.7600` (`DetA=0.7072`, `AssA=0.8247`), `IDF1=0.8820`, `MaskIoU=0.8750`, `BoxIoU=0.8609`, `Prec=0.9647`, `Rec=0.8262`, `F1=0.8901`, `IDSW=3`, `Delay=4.0` (`2` undetected), `FPS=0.0291` (`34.40 s/frame`).
+  - `0005` smoke (`[0:10]`, `640x480`, `640px` pretrained): `HOTA=0.6110`, `IDF1=0.6777`, `MaskIoU=0.8461`, `Prec=1.0000`, `Rec=0.5125`, `IDSW=0`, `FPS=0.0812` (`12.3223 s/frame`).
+
+---
+
+## 3. Datasets & Git Hygiene
+
+- **MOTSChallenge:** Acquired and validated locally under Git-ignored `data/raw/MOTSChallenge/` (`2,862` RGB JPEG frames, `2,862` 16-bit PNG masks, `228` class-2 pedestrian tracks, `4` `instances_txt/*.txt` files, `0` mismatches). Split: `0005`/`0002` train, `0009` validation, `0011` held-out test.
+- **MOSEv2:** Selected as primary occlusion-aware dataset; [download setup](docs/MOSEV2_DOWNLOAD_SETUP.md) disarmed pending explicit authorization.
+- **GitHub:** Legacy baseline PR in [draft PR #1](https://github.com/Shivam-9211/research/pull/1). Active research branch is `research/sam31-vit-kalman`.
+
+See [PROGRESS.md](PROGRESS.md), [COMPLETED.md](COMPLETED.md), [REMAINING.md](REMAINING.md), and [docs/sam31_setup.md](docs/sam31_setup.md).

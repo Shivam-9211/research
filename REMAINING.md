@@ -1,24 +1,36 @@
-# Remaining work
+# Remaining Work
 
-Updated 21 December 2026.
+Updated 22 December 2026 (`research/sam31-vit-kalman`).
 
-Overall progress is **100% complete** (**0% remaining blockers**). All milestones—Single-person baselines (`45%`), **M1** (`+15%`), **M2** (`+15%`), **M3** (`+10%`), **M4** (`+10%`), and **M5** (`+5%`)—are implemented and verified; see [completed work](COMPLETED.md) and [PROGRESS.md](PROGRESS.md).
+All **CPU-runnable implementation milestones (MS-1 through MS-5 + Gate 2 Challenger fixes)** for the new SAM 3.1 + ViT-B/16 + Kalman research pipeline are complete and verified (`52 passed, 1 skipped` in SAM 3.1 tests; `61 passed` in preserved legacy baseline tests; `9 passed, 1 skipped` in MOSEv2 worker tests; `122 passed, 2 skipped` repo-wide). **Real GPU execution, upstream `sam3` commit SHA recording, and scientific ablation benchmarks remain pending** because the local Windows workstation lacks CUDA PyTorch (`2.5.1+cpu` / `2.15.0+cpu`), `sam3`, the gated `models/sam3.1_multiplex.pt` checkpoint, and sufficient GPU VRAM (`4096 MiB` RTX 3050 Laptop GPU).
 
-## Completed M4 & M5 items (formerly blockers)
+---
 
-- [x] Implemented `src/tune.py` for two-phase pretrained evaluation and coordinate-descent association/lifecycle tuning (`0005` `[0:30]`, `0005` `[100:130]`, `0002` `[0:20]` cached replay → `0009` `[0:30]` validation selecting on `HOTA`, `IDF1`, `mean_mask_iou`), writing `results/tuning/best_config.yaml` and `results/tuning/tuning_results.json`.
-- [x] Implemented `src/finetune.py` and `tests/test_finetune_smoke.py` for CPU-feasible SAM 2.1 Tiny fine-tuning (frozen `image_encoder`, `11,736,165` / `38,962,498` trainable parameters across `sam_mask_decoder`, `memory_attention`, `memory_encoder`, `obj_ptr_proj`, `obj_ptr_tpos_proj`, `no_obj_embed_spatial`, `no_obj_ptr`; ignore-aware BCE+Dice+object-score loss; `AdamW(lr=2e-5, weight_decay=1e-4)` over `8` train windows on `0005`/`0002` and `3` val windows on `0009`), saving `models/sam2.1_hiera_tiny_mots_finetuned.pt` (verified `weights_only=True` reload) and `results/finetune/finetune_history.json`.
-- [x] Executed and recorded the 3-way comparison (`results/comparison/comparison_summary.json`) across `0009` validation and held-out `0011` (`frames 0..29`, `iou_threshold=0.5`, Windows CPU-only) with exact hardware, frame ranges, and timings declared.
-- [x] Verified representative occlusion, arrival/exit/re-entry, and runtime/memory behavior via `tests/test_acceptance_multi.py` (`6` black-box acceptance cases across `4` test functions) and real CPU runs (`47 passed` in `.\.venv\Scripts\python.exe -m pytest -q`).
-- [x] Completed final verification (`pytest -q`, `py_compile`, Git hygiene audit confirming `data/`, `models/`, and `results/` stay Git-ignored) and updated all documentation files (`PROGRESS.md`, `STATUS.md`, `COMPLETED.md`, `REMAINING.md`, `README.md`, `docs/architecture.md`, `docs/methodology.md`, `docs/research_log.md`, `docs/limitations.md`).
+## 1. Blocking Prerequisites for Real SAM 3.1 GPU Runs (Observed Locally 22 Dec 2026)
 
-- **M5 / Review Audit (`21 December 2026`)**: Full code review completed, confirmed bugs fixed (`requirements.txt`, `multi_association.py`, `multi_tracker.py`, `multi_sam.py`, `tracking_output.py`, `main.py`, `metrics_multi.py`, `mots_dataset.py`, `tune.py`, `finetune.py`), `--preview` and `--input-fps` added to `track-multi`, `yolo_image_size` raised to `1280` (validated on `0005`/`0002`/`0009` and confirmed on held-out `0011`: `Rec 0.6474 -> 0.8262`, `HOTA 0.7024 -> 0.7600`), and `11` regression tests added (`tests/test_review_regressions.py`, **`58 passed`** total).
+Running `.\.venv\Scripts\python.exe -m src.main preflight-sam31 --config configs\sam31_vit_kalman.yaml` exits with code **`2`** (`ready_for_gpu_inference: false`) due to:
+1. Python `>= 3.12` required in the active runner (`.venv` is `3.10.11`; `py -3.13` has `3.13.7` but lacks CUDA PyTorch and `sam3`).
+2. PyTorch `>= 2.7.0` with CUDA `>= 12.6` required (only `2.5.1+cpu` and `2.15.0+cpu` are installed locally).
+3. `sam3` (`facebookresearch/sam3`) is not installed; exact upstream commit SHA must be recorded on a GPU host after installation.
+4. Gated Hugging Face access (`facebook/sam3.1`) and `models/sam3.1_multiplex.pt` are not present locally.
+5. Local GPU (`NVIDIA GeForce RTX 3050 4GB Laptop GPU`) has `4096 MiB` VRAM, which is expected to OOM under SAM 3.1 Object Multiplex video inference; run on Google Colab (T4/L4/A100 via `notebooks/sam31_colab_setup.ipynb`) or a higher-VRAM Linux/WSL2 GPU host.
 
-## Optional future work (non-blocking)
+---
 
-- Run full-sequence (`525`/`900`-frame) MOTSChallenge evaluations and longer SAM 2.1 fine-tuning epochs on a CUDA GPU host (local verification was CPU-only at `~0.029–0.044 FPS` on `1920x1080` frames with `yolo_image_size: 1280`).
-- Evaluate stronger person detectors (e.g., YOLOv8s/m or tiled inference) to recover remaining ultra-small pedestrians on `0011` (`17.4%` FN at `1280px`) and `0005` (`480p`), and reduce `IDSW` (`3` on `0011`) when small/crowded tracks are active.
-- Run targeted CUDA speed/memory optimization (e.g., skipping SAM propagation on `LOST` tracks beyond a short buffer) because propagating 10–14 objects sequentially on CPU dominates frame latency (`~22–34 s/frame` vs `~0.14 s/frame` for YOLOv8n at `1280px`).
-- Exercise GUI interactive point-clicking, WSL2, and Google Colab paths directly on those target environments.
+## 2. Pending Scientific & GPU Execution Tasks (`research/sam31-vit-kalman`)
 
-See [status](STATUS.md), [progress](PROGRESS.md), [completed work](COMPLETED.md), [limitations](docs/limitations.md), and [research log](docs/research_log.md).
+- [ ] **GPU Environment Verification & Commit Pinning (`M1`):** Provision `.venv-sam31` on Google Colab or a CUDA `>= 12.6` GPU host per `docs/sam31_setup.md` / `notebooks/sam31_colab_setup.ipynb`, record the exact `facebookresearch/sam3` commit SHA, verify `preflight-sam31 --checksum` exits `0`, and run `pytest -v -m gpu_smoke`.
+- [ ] **Short-Clip SAM 3.1 GPU Smoke Run (`M2`):** Execute `track-sam31` on MOTSChallenge `0005` (`0..29`, `640x480`, `14` FPS) with `--save-sam-cache` and `evaluate --multi`, measuring real `peak_gpu_memory_mb`, FPS, mask IoU, HOTA, IDF1, and IDSW.
+- [ ] **Train/Validation Calibration & Full `0009` Ablations A–E (`M3–M6`):** Run full `0005` (`837` frames), `0002` (`600` frames), and `0009` (`525` frames) on GPU; compare Ablations A (Native SAM 3.1), B (+ViT-B/16), C (+Kalman), D (+ViT+Kalman fixed weights), and E (+ViT+Kalman occlusion-adaptive fusion & memory protection) using both `"proxy"` and explicit `--occlusion-manifest` protocols; tune `Q`/`R`/gates strictly on `0005`/`0002`/`0009`.
+- [ ] **Held-Out MOTSChallenge `0011` Evaluation (After Validation Freeze):** Run Ablations A–E once on `0011` (`900` frames) strictly after freezing all `configs/sam31_vit_kalman.yaml` parameters, and compare fairly against the preserved legacy YOLOv8n + SAM 2.1 Tiny + ResNet-18 baseline.
+- [ ] **MOSEv2 Dataset Acquisition & Person-Category Adaptation:** After explicit download authorization, execute the disarmed MOSEv2 worker (`docs/MOSEV2_DOWNLOAD_SETUP.md`), implement person-category filtering & occlusion evaluation on MOSEv2, and evaluate generalization beyond MOTSChallenge.
+- [ ] **Optional Later-Stage Training:** Evaluate identity-supervised ViT-B/16 Re-ID fine-tuning and/or supported SAM 3.1 fine-tuning strictly after the pretrained SAM 3.1 A–E baseline is benchmarked and frozen.
+- [ ] **Branch Review Before Merging:** Keep `main` (`a5e3cdc`) untouched until real GPU validation metrics on `research/sam31-vit-kalman` are recorded and reviewed.
+
+---
+
+## 3. Legacy Baseline (`main`) — Completed (Optional Future Items Preserved)
+
+The legacy YOLOv8n + SAM 2.1 Tiny + ResNet-18 pipeline is **100% complete** across single-person baselines and Milestones M1–M5. Non-blocking legacy-only optional extensions (e.g., full-sequence GPU runs of `track-multi` or stronger YOLO detectors for `track-multi`) remain secondary to the new SAM 3.1 + ViT-B/16 + Kalman research track.
+
+See [STATUS.md](STATUS.md), [PROGRESS.md](PROGRESS.md), [COMPLETED.md](COMPLETED.md), [docs/sam31_setup.md](docs/sam31_setup.md), and [docs/limitations.md](docs/limitations.md).
