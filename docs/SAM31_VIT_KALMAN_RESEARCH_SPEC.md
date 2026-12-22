@@ -124,7 +124,9 @@ Use a separate environment for new code. Keep legacy dependencies isolated. Prov
 
 ## 5. Dataset and preprocessing
 
-Retain MOTSChallenge data and the existing adapter. Its documented local data comprises 2,862 JPEG frames with aligned instance masks and 228 pedestrian tracks.
+MOSEv2 is the primary dataset for occlusion-aware person tracking. Use its official training and validation partitions and person-category instance annotations, with sequence-level separation for development and held-out evaluation. The dataset acquisition system is documented in [MOSEv2 download setup](MOSEV2_DOWNLOAD_SETUP.md). Acquisition and annotation adaptation are pending.
+
+Retain MOTSChallenge as the complementary benchmark and retain the existing adapter. Its documented local data comprises 2,862 JPEG frames with aligned instance masks and 228 pedestrian tracks.
 
 | Split | Sequence | Frames |
 | --- | --- | ---: |

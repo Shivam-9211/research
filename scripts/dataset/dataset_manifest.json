@@ -1,0 +1,74 @@
+{
+  "dataset": "FudanCVL/MOSEv2",
+  "revision": "24bd8fc5f5ab824a482b5f6dcf472e3a3ef5c704",
+  "source": "https://huggingface.co/datasets/FudanCVL/MOSEv2",
+  "sha256sums_url": "https://huggingface.co/datasets/FudanCVL/MOSEv2/resolve/24bd8fc5f5ab824a482b5f6dcf472e3a3ef5c704/SHA256SUMS",
+  "files": [
+    {
+      "name": "train.tar.gz.aa",
+      "size": 21474836480,
+      "sha256": "d1bdbd3e7a665b63aaf90db87f1a4e1133430e1c23b5bf86e110e8807688bfe5",
+      "source_etag": "d1bdbd3e7a665b63aaf90db87f1a4e1133430e1c23b5bf86e110e8807688bfe5",
+      "kind": "archive",
+      "url": "https://huggingface.co/datasets/FudanCVL/MOSEv2/resolve/24bd8fc5f5ab824a482b5f6dcf472e3a3ef5c704/train.tar.gz.aa"
+    },
+    {
+      "name": "train.tar.gz.ab",
+      "size": 21474836480,
+      "sha256": "a9baa1c92ec4be37efdf8a054e93fc8107e28223b8ff313d24a59b8c3fe4a87c",
+      "source_etag": "a9baa1c92ec4be37efdf8a054e93fc8107e28223b8ff313d24a59b8c3fe4a87c",
+      "kind": "archive",
+      "url": "https://huggingface.co/datasets/FudanCVL/MOSEv2/resolve/24bd8fc5f5ab824a482b5f6dcf472e3a3ef5c704/train.tar.gz.ab"
+    },
+    {
+      "name": "train.tar.gz.ac",
+      "size": 15035806516,
+      "sha256": "ef8abb89a35267a74c1a9f3c6b00079e2ee9e344cd9dad98d062e5a072c97899",
+      "source_etag": "ef8abb89a35267a74c1a9f3c6b00079e2ee9e344cd9dad98d062e5a072c97899",
+      "kind": "archive",
+      "url": "https://huggingface.co/datasets/FudanCVL/MOSEv2/resolve/24bd8fc5f5ab824a482b5f6dcf472e3a3ef5c704/train.tar.gz.ac"
+    },
+    {
+      "name": "valid.tar.gz",
+      "size": 26743755471,
+      "sha256": "0677ff50022ac704aa40efa8aac5a1fe75565911835c702e7d40785ac495a38c",
+      "source_etag": "0677ff50022ac704aa40efa8aac5a1fe75565911835c702e7d40785ac495a38c",
+      "kind": "archive",
+      "url": "https://huggingface.co/datasets/FudanCVL/MOSEv2/resolve/24bd8fc5f5ab824a482b5f6dcf472e3a3ef5c704/valid.tar.gz"
+    },
+    {
+      "name": "meta_train.json",
+      "size": 7306942,
+      "sha256": "f8ac45f8563f22588ca0e275cbd04c307346db5a46d7a11fdd2b3ff1eaebbec2",
+      "source_etag": "6600f7b68a606726fcab4502600ab9ff566279bd",
+      "kind": "metadata",
+      "url": "https://huggingface.co/datasets/FudanCVL/MOSEv2/resolve/24bd8fc5f5ab824a482b5f6dcf472e3a3ef5c704/meta_train.json"
+    },
+    {
+      "name": "meta_valid.json",
+      "size": 1483604,
+      "sha256": "22ee710d461a6e9b276c619360a0c758cef0fd95b505ce974dd86f21f552843e",
+      "source_etag": "aef98ca5b89600b9737fa4f55676aa9779409e86",
+      "kind": "metadata",
+      "url": "https://huggingface.co/datasets/FudanCVL/MOSEv2/resolve/24bd8fc5f5ab824a482b5f6dcf472e3a3ef5c704/meta_valid.json"
+    },
+    {
+      "name": "SHA256SUMS",
+      "size": 325,
+      "sha256": "9b8d73807ce34aa9497ada28f8ac318b204b5611616979fad9306463c677a1dc",
+      "source_etag": "e00ad450835a4401253dcb12ecaf117b183f1cf2",
+      "kind": "metadata",
+      "url": "https://huggingface.co/datasets/FudanCVL/MOSEv2/resolve/24bd8fc5f5ab824a482b5f6dcf472e3a3ef5c704/SHA256SUMS"
+    },
+    {
+      "name": "sample_submission_mosev2_valid.zip",
+      "size": 70246389,
+      "sha256": "451a06ae953b7d862a2e18ebaaf05187132aeb31cbe3fff8534ec66761466fa3",
+      "source_etag": "451a06ae953b7d862a2e18ebaaf05187132aeb31cbe3fff8534ec66761466fa3",
+      "kind": "sample",
+      "url": "https://huggingface.co/datasets/FudanCVL/MOSEv2/resolve/24bd8fc5f5ab824a482b5f6dcf472e3a3ef5c704/sample_submission_mosev2_valid.zip"
+    }
+  ],
+  "archive_bytes": 84729234947,
+  "download_bytes": 84808272207
+}

@@ -2,6 +2,8 @@
 
 Selected 20 December 2026 for continuous multi-person tracking and segmentation.
 
+From 22 December 2026, MOTSChallenge is the complementary benchmark. MOSEv2 is the primary dataset for occlusion-aware research. See [MOSEv2 download setup](MOSEV2_DOWNLOAD_SETUP.md).
+
 ## Dataset
 
 MOTSChallenge (MOTS20 training sequences) provides chronological pedestrian video frames, instance segmentation masks and track IDs preserved across annotated frames. It is compact enough for starter training, association tuning and evaluation with the current SAM 2.1 Tiny pipeline.
