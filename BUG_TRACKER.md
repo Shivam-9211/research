@@ -1,5 +1,15 @@
 # Research bug tracker
 
+## MOSEv2 person-filter pilot
+
+| ID | Status | Finding and disposition |
+| --- | --- | --- |
+| MOSE-011 | Open, data access | The Cloud workspace can read the checksum-verified official training metadata. The Windows extraction under `%LOCALAPPDATA%\Research\MOSEv2` has no mount in this workspace. Real crops, classifications, blind human labels and pilot error counts are pending access to the extracted training frames and masks. |
+| MOSE-012 | Addressed in preprocessing | Indexed PNG palette colors and RGB conversion can lose instance IDs. The filter reads numeric pixels directly and keeps zero as background. Tests preserve both palette indices and 16-bit instance IDs, including a target above 255, and verify review routing for targets with no visible mask. |
+| MOSE-013 | Open, classification quality | CLIP returned a 0.734 person score on a solid-color synthetic crop, which fell into the review range. Confidence and disagreement flags require validation against blind labels on the 20 held-out pilot videos. The full run requires the holdout error report for the chosen run. |
+
+See [MOSEv2 person-filter commands](docs/MOSEV2_PERSON_FILTER.md).
+
 ## MOSEv2 acquisition audit, 22 December 2026
 
 The setup audit used local dummy transfers and the disarmed production configuration. The authorized production start is recorded below.

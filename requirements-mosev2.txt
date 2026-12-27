@@ -1,0 +1,6 @@
+# Install the matching PyTorch CPU wheels first. See docs/MOSEV2_PERSON_FILTER.md.
+torch==2.5.1
+torchvision==0.20.1
+numpy==1.26.4
+Pillow==11.3.0
+open_clip_torch==2.32.0
