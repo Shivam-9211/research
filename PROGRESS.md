@@ -8,7 +8,7 @@
 - Three synthetic tests passed, covering interrupted classification and resume, split isolation, sealed labels, CSV/JSON agreement, and error accounting. The injected holdout mismatches produced the expected 20 false positives and 20 false negatives. Chromium rendered the blind review page and saved consecutive labels.
 - Loaded the pinned CLIP checkpoint on CPU and scored a synthetic silhouette and a solid-color crop. Their person scores were 0.740 and 0.734 in a 1.24-second two-crop batch after loading. Both scores fell below the default review cutoff.
 - The repository test suite finished with 115 passed and 12 skipped on the Cloud CPU environment.
-- The Cloud workspace lacks access to the extracted Windows frames and masks. The 100-video classification pilot, blind human labels and category error measurements are pending. Full-dataset processing and training have not started.
+- The Windows operator reported the download complete. Local archive hashes, extraction status, training files, development scoring, and real manifest counts still require verification on that host. This Cloud session has no Windows access and could not start its executor. Holdout classification, full-dataset processing and training remain pending.
 
 See [setup, commands and outputs](docs/MOSEV2_PERSON_FILTER.md).
 

@@ -17,11 +17,104 @@ On Windows, the module defaults to `%LOCALAPPDATA%\Research\MOSEv2`. It looks fo
 
 The metadata lists each video's frames and positive instance IDs. The filter joins frames and indexed PNG masks by stem. Missing files, ambiguous image stems, unsupported mask encodings and mismatched RGB/mask dimensions surface as errors. Correct the input and rerun the same command to resume.
 
-## Run the 100-video pilot
+## Verify the Windows files before the development run
+
+Run these checks from the repository root. SHA-256 reads the four downloaded archives and the training metadata in full. The extraction markers distinguish a completed extraction by this repository's extractor from a manually extracted or incomplete directory. These commands only read the dataset.
+
+```powershell
+$dataset = Join-Path $env:LOCALAPPDATA 'Research\MOSEv2'
+$archives = Join-Path $dataset 'archives'
+$release = Get-Content -LiteralPath '.\scripts\dataset\dataset_manifest.json' -Raw -ErrorAction Stop |
+    ConvertFrom-Json -ErrorAction Stop
+
+foreach ($entry in $release.files | Where-Object { $_.kind -eq 'archive' -or $_.name -eq 'meta_train.json' }) {
+    $file = Get-Item -LiteralPath (Join-Path $archives $entry.name) -ErrorAction Stop
+    if ($file.PSIsContainer -or $file.Length -ne $entry.size) {
+        throw "Unexpected size or file type for $($entry.name)"
+    }
+    $hash = Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256 -ErrorAction Stop
+    if ($hash.Hash -ine $entry.sha256) {
+        throw "SHA-256 mismatch for $($entry.name)"
+    }
+    Write-Output "Verified $($entry.name)"
+}
+
+foreach ($split in 'train', 'valid') {
+    $folder = Join-Path $dataset "extracted\$split"
+    $marker = Join-Path $folder '.mosev2-revision'
+    if (Test-Path -LiteralPath "$folder.extracting" -PathType Container) {
+        Write-Output "$split has an extraction staging directory"
+    }
+    if (Test-Path -LiteralPath $marker -PathType Leaf) {
+        $revision = (Get-Content -LiteralPath $marker -Raw -ErrorAction Stop).Trim()
+        if ($revision -ne $release.revision) {
+            throw "Unexpected extraction revision for $split"
+        }
+        Write-Output "$split extraction marker matches the pinned revision"
+    } elseif (Test-Path -LiteralPath $folder -PathType Container) {
+        Write-Output "$split exists without a repository extraction marker. Check the layout."
+    } else {
+        Write-Output "$split extraction directory is missing"
+    }
+}
+```
+
+## Prepare 100 videos and score the development split
 
 ```powershell
 & $py -m src.mosev2_person prepare
+if ($LASTEXITCODE -ne 0) { throw 'Pilot preparation stopped. Inspect the error above.' }
 & $py -m src.mosev2_person classify development
+if ($LASTEXITCODE -ne 0) { throw 'Development scoring stopped. Inspect the error above.' }
+```
+
+Preparation checks the indexed PNGs and their paired RGB paths for the fixed pilot. Development scoring opens the sampled RGB frames and checks their dimensions against the masks. If a run is interrupted, rerun the same command and inspect the completed-video count. Repeating a completed development run should report 80 of 80 videos already scored. The synthetic checkpoint recovery test covers interruption before a video commits. After installing `pytest==8.3.5` in the CPU environment, run `& $py -m pytest -q tests/test_mosev2_person.py`.
+
+Before manual review, check that the manifests contain the same development-only targets and collect the candidate counts. The following uses the default output directory and run name.
+
+```powershell
+$output = '.\results\mosev2_person'
+$plan = Get-Content -LiteralPath "$output\pilot_split.json" -Encoding UTF8 -Raw | ConvertFrom-Json
+$manifest = Get-Content -LiteralPath "$output\baseline\manifest.json" -Encoding UTF8 -Raw | ConvertFrom-Json
+$rows = @($manifest.objects)
+$csv = @(Import-Csv -LiteralPath "$output\baseline\manifest.csv" -Encoding UTF8)
+if ($plan.development.Count -ne 80 -or $plan.holdout.Count -ne 20 -or
+    @($plan.development + $plan.holdout | Sort-Object -Unique).Count -ne 100) {
+    throw 'The pilot split has unexpected membership'
+}
+if ($rows.Count -eq 0 -or $rows.Count -ne $csv.Count) {
+    throw 'Manifest counts are empty or different'
+}
+for ($i = 0; $i -lt $rows.Count; $i++) {
+    $row = $rows[$i]
+    if ($row.split -ne 'development' -or $row.video_id -notin $plan.development -or
+        $row.video_id -cne $csv[$i].video_id -or [string]$row.object_id -ne $csv[$i].object_id -or
+        [string]$row.predicted_category -cne [string]$csv[$i].predicted_category -or
+        $row.verification_status -cne $csv[$i].verification_status) {
+        throw "Unexpected manifest row $i"
+    }
+    if ($null -eq $row.confidence) {
+        if ($csv[$i].confidence) { throw "Unexpected CSV confidence at row $i" }
+    } else {
+        $parsed = [double]::Parse($csv[$i].confidence, [Globalization.CultureInfo]::InvariantCulture)
+        if ([math]::Abs($parsed - [double]$row.confidence) -gt 1e-12) {
+            throw "Confidence mismatch at row $i"
+        }
+    }
+}
+[pscustomobject]@{
+    Person = @($rows | Where-Object { $_.predicted_category -eq 'person' }).Count
+    NonPerson = @($rows | Where-Object { $_.predicted_category -eq 'non-person' }).Count
+    UncertainPredictions = @($rows | Where-Object { $_.predicted_category -and $_.review_reasons.Count -gt 0 }).Count
+    Abstained = @($rows | Where-Object { $null -eq $_.predicted_category }).Count
+}
+```
+
+Uncertain predictions overlap the two candidate categories. Abstentions have no predicted category. Use the development reviewer for human verification. CLIP classification errors can be measured once development labels are saved.
+
+## Review the development samples
+
+```powershell
 & $py -m src.mosev2_person review development --reviewer "your-name"
 & $py -m src.mosev2_person evaluate development
 ```
