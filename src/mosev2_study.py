@@ -120,13 +120,14 @@ class Study:
 
     def ensure_scanned(self, dataset, video_id):
         if self.db.execute("SELECT scanned FROM video WHERE id = ?", (video_id,)).fetchone()[0]:
-            return
+            return False
         tracks = dataset.scan(video_id)
         with self.db:
             self.db.executemany("INSERT OR IGNORE INTO evidence VALUES (?, ?, ?)", (
                 (video_id, track.object_id, track.as_json()) for track in tracks
             ))
             self.db.execute("UPDATE video SET scanned = 1 WHERE id = ?", (video_id,))
+        return True
 
     def require_scanned(self, scope):
         if self.db.execute("SELECT 1 FROM video WHERE scope = ? AND NOT scanned", (scope,)).fetchone():

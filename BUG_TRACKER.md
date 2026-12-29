@@ -4,9 +4,11 @@
 
 | ID | Status | Finding and disposition |
 | --- | --- | --- |
-| MOSE-011 | Open, Windows execution | The Windows operator reported the download complete. The current Cloud executor is unavailable and has no access to `%LOCALAPPDATA%\Research\MOSEv2`. Read-only archive verification, extraction checks, the 100-video preparation, 80-video development scoring and real manifest counts remain pending on Windows. |
+| MOSE-011 | Resolved | The Windows host verified all archive sizes and hashes, checked both extracted splits, prepared 100 pilot videos and scored all 80 development videos. CSV and JSON agree on 179 unique targets. The completed checkpoint rerun performed zero new scans or inference. See [the evidence](MOSEV2_PILOT_RESULTS.md). |
 | MOSE-012 | Addressed in preprocessing | Indexed PNG palette colors and RGB conversion can lose instance IDs. The filter reads numeric pixels directly and keeps zero as background. Tests preserve both palette indices and 16-bit instance IDs, including a target above 255, and verify review routing for targets with no visible mask. |
-| MOSE-013 | Open, classification quality | CLIP returned a 0.734 person score on a solid-color synthetic crop, which fell into the review range. Confidence and disagreement flags require validation against blind labels on the 20 held-out pilot videos. The full run requires the holdout error report for the chosen run. |
+| MOSE-013 | Open, classification quality | The real development run flagged 76 of 179 predictions for review. A solid-color synthetic crop previously scored 0.734 for person, within the review range. Human labels are needed to measure classification errors and test the value of the flags. The full run requires a holdout error report for the chosen run. |
+| MOSE-014 | Resolved | Repeating completed preparation printed one progress line per cached video. Preparation now reports reused checkpoints and newly scanned videos explicitly. The regression test reproduced the misleading output and now passes with mask scanning blocked during the rerun. |
+| MOSE-015 | Resolved in setup | A fresh Windows virtual environment tried to build `typing-extensions` from source and failed to find `flit_core` on the PyTorch CPU index. The setup guide uses that index for the CPU wheels and installs their dependencies from the default Python package index. |
 
 See [MOSEv2 person-filter commands](docs/MOSEV2_PERSON_FILTER.md).
 
@@ -25,7 +27,7 @@ The setup audit used local dummy transfers and the disarmed production configura
 | MOSE-007 | Resolved | A disabled scheduled task may still have an exiting instance. Pause now removes the arm file, disables the task, checks its active instances through Task Scheduler, and waits or stops the worker before reporting completion. Repeated start/resume avoids launching another active instance. |
 | MOSE-008 | Resolved | A transient CDN response outside the original list of specific 5xx codes could block unattended retry. All 5xx responses now use exponential backoff with the existing range and source checks. |
 | MOSE-009 | Open, environment limitation | Windows denied registering the boot trigger under the non-elevated account. Logon recovery and five-minute periodic recovery are configured. Recovery before user sign-in requires an appropriately authorized account and registration. No security settings were changed. |
-| MOSE-010 | Partially resolved | All four real archive endpoints returned HTTP 206 with the exact requested byte range and total size. The first archive also passed the worker's open-ended Range requests at offsets 0 and 8,192. The precise extracted size and full archive checksum verification remain pending acquisition. |
+| MOSE-010 | Resolved | The December 22 range checks succeeded. The December 29 Windows audit matched all eight downloaded files to the pinned sizes and SHA-256 values and verified the extracted video directories, the filename inventory, and a sample of decoded RGB frames and indexed PNGs. See [the evidence](MOSEV2_PILOT_RESULTS.md). |
 
 All 10 recovery and integrity tests passed in 91.550 seconds during setup. The isolated scheduler test verified real periodic recovery after forced termination of the dummy Python worker. Production was disarmed at the end of that audit.
 
@@ -37,6 +39,6 @@ All 10 recovery and integrity tests passed in 91.550 seconds during setup. The i
 - The production task `Research-MOSEv2-Download` was started at 22:46:17 local time, using `pythonw.exe` (PID 22924). Task Scheduler reported Running, the arm file was present, and no duplicate downloader was observed.
 - The first archive grew from 172,389 bytes at 22:46:19 to 4,972,901 bytes at 22:46:26. The checkpoint at 22:46:28 recorded 7,250,277 bytes (0.033762% of the first archive), status downloading and zero retries.
 - The worker is unattended. Its five-minute recovery trigger and user-logon trigger are enabled. Recovery after network interruption and forced process termination is supported by the verified implementation and local recovery tests. No production interruption or computer restart was deliberately induced.
-- Archive checksum completion, extraction and subsequent research experiments are pending. Checkpoints and logs are local under `%LOCALAPPDATA%\Research\MOSEv2`.
+- At the time of this start, archive verification and extraction were pending. The December 29 evidence is in [the pilot results](MOSEV2_PILOT_RESULTS.md). The acquisition checkpoint and log remain under `%LOCALAPPDATA%\Research\MOSEv2`.
 
 See [MOSEv2 download setup](docs/MOSEV2_DOWNLOAD_SETUP.md) and [recovery tests](tests/test_mosev2_download.py) for reproducible checks and control commands.

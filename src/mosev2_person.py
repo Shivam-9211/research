@@ -134,9 +134,13 @@ def main(argv=None):
             if args.command == "prepare":
                 study.prepare(dataset, args.seed)
                 pilot = study.video_ids("development") + study.video_ids("holdout")
+                newly_scanned = 0
                 for index, video_id in enumerate(pilot, 1):
-                    study.ensure_scanned(dataset, video_id)
-                    print(f"pilot evidence: {index}/{len(pilot)} {video_id}", flush=True)
+                    if study.ensure_scanned(dataset, video_id):
+                        newly_scanned += 1
+                        print(f"pilot evidence: {index}/{len(pilot)} {video_id}", flush=True)
+                print(f"pilot evidence: {len(pilot) - newly_scanned} checkpointed, "
+                      f"{newly_scanned} newly scanned", flush=True)
             else:
                 if dataset is not None and study.setting("dataset") != dataset.identity:
                     raise ValueError("Source paths or training metadata changed since prepare")

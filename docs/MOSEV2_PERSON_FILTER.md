@@ -7,11 +7,15 @@ The filter produces a candidate category for each annotated instance in the trai
 Run from the repository root with Python 3.10–3.12. The first scoring run needs access to the public CLIP checkpoint. The reviewer and evidence scan can run before model weights are available.
 
 ```powershell
-py -3.11 -m venv .venv-mosev2
+py -3.10 -m venv .venv-mosev2
 $py = ".\.venv-mosev2\Scripts\python.exe"
-& $py -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
+& $py -m pip install --upgrade pip
+& $py -m pip install --no-deps torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
 & $py -m pip install -r requirements-mosev2.txt
+& $py -m pip check
 ```
+
+Use the PyTorch index for the CPU wheels and the normal Python package index for their dependencies. This avoids a dependency build failure observed with the standalone PyTorch index on Windows.
 
 On Windows, the module defaults to `%LOCALAPPDATA%\Research\MOSEv2`. It looks for `archives/meta_train.json` and the training `JPEGImages/<video_id>/` and `Annotations/<video_id>/` directories under `extracted/train`. It also detects the archive's inner `train` directory, which the repository's extractor preserves. For a different extraction layout, put `--dataset-root`, `--train-dir`, `--metadata`, `--images` or `--masks` before the subcommand as needed. Use the training metadata and training directories together.
 
@@ -68,7 +72,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Pilot preparation stopped. Inspect the error a
 if ($LASTEXITCODE -ne 0) { throw 'Development scoring stopped. Inspect the error above.' }
 ```
 
-Preparation checks the indexed PNGs and their paired RGB paths for the fixed pilot. Development scoring opens the sampled RGB frames and checks their dimensions against the masks. If a run is interrupted, rerun the same command and inspect the completed-video count. Repeating a completed development run should report 80 of 80 videos already scored. The synthetic checkpoint recovery test covers interruption before a video commits. After installing `pytest==8.3.5` in the CPU environment, run `& $py -m pytest -q tests/test_mosev2_person.py`.
+Preparation checks the indexed PNGs and their paired RGB paths for the fixed pilot. Development scoring opens the sampled RGB frames and checks their dimensions against the masks. If a run is interrupted, rerun the same command with the original settings. Repeating completed preparation reports `100 checkpointed, 0 newly scanned`. Repeating completed development scoring reports `80/80 videos already scored`. The synthetic checkpoint recovery test covers interruption before a video commits. After installing `pytest==8.3.5` in the CPU environment, run `& $py -m pytest -q tests/test_mosev2_person.py`.
 
 Before manual review, check that the manifests contain the same development-only targets and collect the candidate counts. The following uses the default output directory and run name.
 

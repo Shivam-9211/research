@@ -100,7 +100,7 @@ def pilot(tmp_path):
     return args, dataset_root, output
 
 
-def test_pilot_resume_blind_holdout_evaluation_and_manifests(pilot, monkeypatch):
+def test_pilot_resume_blind_holdout_evaluation_and_manifests(pilot, monkeypatch, capsys):
     args, dataset_root, output = pilot
     source_files = digest_tree(dataset_root)
     plan = json.loads((output / "pilot_split.json").read_text(encoding="utf-8"))
@@ -156,7 +156,14 @@ def test_pilot_resume_blind_holdout_evaluation_and_manifests(pilot, monkeypatch)
 
     # Exercise the full-scope gate without touching any source data.
     assert mosev2_person.main(args + ["classify", "full"]) == 0
-    assert mosev2_person.main(args + ["prepare"]) == 0
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        def unexpected_scan(*args):
+            pytest.fail("A checkpointed video was scanned again")
+
+        patch.setattr(Dataset, "scan", unexpected_scan)
+        assert mosev2_person.main(args + ["prepare"]) == 0
+    assert capsys.readouterr().out == "pilot evidence: 100 checkpointed, 0 newly scanned\n"
     assert mosev2_person.main(args + ["prepare", "--seed", "2"]) == 1
     assert mosev2_person.main(args + ["classify", "development", "--confidence-threshold", "0.9"]) == 1
     assert (output / "holdout_targets.csv").read_bytes() == targets

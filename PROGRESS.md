@@ -1,16 +1,17 @@
 # Project Progress
 
-## MOSEv2 person-category preprocessing
+## MOSEv2 person-category preprocessing, 29 December 2026
 
-- Implemented CPU CLIP candidate scoring from indexed training masks, resumable per-video checkpoints, a browser reviewer and CSV/JSON exports.
-- Verified the official `meta_train.json` against the pinned release checksum. It indexes 3,666 training videos and 7,631 annotated instances. The seeded pilot selects 100 videos with 216 annotated targets, with 179 development targets and 37 blind holdout targets.
-- Confirmed the official training archive's leading `train/JPEGImages` path with a bounded header read. The module supports the extractor's nested directory layout.
-- Three synthetic tests passed, covering interrupted classification and resume, split isolation, sealed labels, CSV/JSON agreement, and error accounting. The injected holdout mismatches produced the expected 20 false positives and 20 false negatives. Chromium rendered the blind review page and saved consecutive labels.
-- Loaded the pinned CLIP checkpoint on CPU and scored a synthetic silhouette and a solid-color crop. Their person scores were 0.740 and 0.734 in a 1.24-second two-crop batch after loading. Both scores fell below the default review cutoff.
-- The repository test suite finished with 115 passed and 12 skipped on the Cloud CPU environment.
-- The Windows operator reported the download complete. Local archive hashes, extraction status, training files, development scoring, and real manifest counts still require verification on that host. This Cloud session has no Windows access and could not start its executor. Holdout classification, full-dataset processing and training remain pending.
+- Verified all eight Windows download sizes and SHA-256 digests against the pinned release. Both extraction markers matched. The training and validation filename inventories were complete, and sampled RGB JPEGs and indexed masks decoded with matching dimensions.
+- Prepared 100 pilot videos with 216 annotated targets. The frozen split contains 80 development videos with 179 targets and 20 blind holdout videos with 37 targets. The two subsets share zero video IDs.
+- Completed baseline scoring on all 80 development videos and 179 targets. The matching CSV and JSON manifests contain 32 person candidates, 147 non-person candidates, 76 flagged predictions, zero abstentions and zero processing errors. The flagged predictions overlap the candidate counts. The holdout has zero predictions.
+- Verified the dedicated Windows CPU environment and pinned CLIP ViT-B/32 weight file. Updated the Windows setup commands and fixed preparation progress so a rerun reports reused checkpoints separately.
+- Verified checkpoint recovery on the completed Windows run. The rerun made zero mask scans, crop reads and model loads. The logical checkpoint and manifest digests matched before and after.
+- Verified the browser reviewer on four real development targets across Pending, All targets and Uncertain. All 16 images with overlays and crops rendered. Production manual labels remain at zero.
+- After the fixes, the Windows repository suite passed 125 tests. The opt-in scheduler test and the SAM 3.1 GPU smoke test were skipped. The dedicated CPU environment passed all three MOSEv2 person-filter tests, including synthetic interruption and recovery.
+- Pending research includes human development verification, scoring configuration selection, blind holdout labeling and later authorized holdout inference. Full-dataset classification, tracker evaluation and model training are deferred.
 
-See [setup, commands and outputs](docs/MOSEV2_PERSON_FILTER.md).
+See [the Windows pilot results](MOSEV2_PILOT_RESULTS.md) and [the operating guide](docs/MOSEV2_PERSON_FILTER.md).
 
 Updated 22 December 2026 (`research/sam31-vit-kalman`).
 
@@ -40,7 +41,7 @@ This repository tracks progress separately for:
 | Real SAM 3.1 GPU environment & `preflight-sam31` pass (`M1`) | **Pending GPU Host** | Local host has RTX 3050 4 GiB VRAM, CPU-only PyTorch (`2.5.1+cpu` / `2.15.0+cpu`), no `sam3`, no checkpoint (`exit code 2`) |
 | Real SAM 3.1 person discovery & propagation smoke (`0005` 10–30f, `M2`) | **Pending GPU Host** | Commands & notebook prepared in `notebooks/sam31_colab_setup.ipynb` |
 | Real ViT-B/16 + Kalman integration & `0009` validation + Ablations A–E (`M3–M6`) | **Pending GPU Host** | Verified on CPU with synthetic/cached fixtures only; real GPU benchmarks unrun |
-| Held-out `0011` SAM 3.1 evaluation (after validation freeze) & MOSEv2 adaptation | **Pending** | MOSEv2 download worker tested (`9 passed, 1 skipped`), disarmed awaiting authorization |
+| Held-out `0011` SAM 3.1 evaluation (after validation freeze) & MOSEv2 adaptation | **Pending** | Windows acquisition, extraction and person-filter pilot preparation verified. Tracker evaluation remains pending. |
 | Optional ViT Re-ID / SAM 3.1 fine-tuning | **Pending** | Deferred until pretrained SAM 3.1 A–E baseline is measured |
 
 ---
