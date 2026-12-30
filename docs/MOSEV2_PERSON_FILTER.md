@@ -171,6 +171,41 @@ if ($LASTEXITCODE -ne 0) { throw 'Calibrated holdout classification stopped' }
 
 The report is `results/mosev2_person/calibrated/evaluation_holdout.json`. It includes false positives, false negatives, abstentions, label coverage and affected target IDs. Accuracy uses resolved targets with predictions. Person recall counts person abstentions as misses. Use a fresh video-level holdout if these results inform another round of model selection.
 
+## Process the remaining training videos
+
+The frozen holdout passed the independent evaluation. Its sealed labels, evaluation, configuration and pre-full-run manifests are preserved with hashes in `results/mosev2_person/holdout_snapshot`. Use the calibrated run for the 3,566 videos outside the pilot. The worker checks that the live seal, evaluation, split and configuration still match the verified snapshot.
+
+```powershell
+& .\scripts\dataset\start_mosev2_full.ps1
+& .\.venv-mosev2\Scripts\python.exe -m src.mosev2_full_report --status
+```
+
+The Windows task `Research-MOSEv2-Calibrated-Full` uses the existing CPU environment and cached weights. It runs one instance, retries on a five-minute trigger and starts at user sign-in. The checkpoint commits each video's predictions together and skips completed videos on restart. If an active video is interrupted, the worker resumes from the last committed step after the machine is available. The local progress log, event journal and completion marker are under `results/mosev2_person/full_processing`. The task disables itself after the results are verified and any enabled report publication succeeds.
+
+Watch `worker.log` for processing errors. `events.jsonl` records classification starts, exits, elapsed time, and unclean interruptions where a start has no matching exit. The summary distinguishes wall time from the total measured time of attempts that reached an exit. Final exports require complete coverage of the pinned training metadata and matching CSV, JSON and checkpoint records. An optional publication base commit allows the worker to commit only the verified aggregate Markdown report once the GitHub branch and local checkout match the expected publication state.
+
+### Manifests and human review
+
+| Local path under `results/mosev2_person` | Purpose |
+| --- | --- |
+| `calibrated/manifest.csv` and `calibrated/manifest.json` | Complete research manifests, including the two pilot splits for provenance |
+| `full_processing/training_scope_manifest.csv` and `full_processing/training_scope_manifest.json` | Candidate manifests for future training selection, with all 20 holdout videos excluded |
+| `full_processing/holdout_exclusions.csv` | Frozen video IDs excluded from future training |
+| `full_processing/review_queue.csv` | Unlabeled flagged predictions and abstentions from the remaining videos |
+| `full_processing/confident_audit.csv` | Reproducible confident sample from both candidate categories |
+| `full_processing/summary.json` and `full_processing/MOSEV2_FULL_RESULTS.md` | Verified counts, execution time, workload and artifact digests |
+
+Use the training-scope manifests for any future selection. To select human-confirmed people, require `verification_status=verified` and `verified_category=person`. The full-run classifier writes predictions and review reasons. Human verification comes from the manual review table.
+
+Start the remaining-video reviewer after export verification. Use **Uncertain** to inspect the queue. The review and audit CSVs also contain browser links that open their targets in **All targets**, which keeps the same target order as labels are saved.
+
+```powershell
+$py = ".\.venv-mosev2\Scripts\python.exe"
+& $py -m src.mosev2_person --run calibrated review full --reviewer "your-stable-reviewer-id" --port 8765
+```
+
+The confident audit uses seed `20261230` and samples up to 60 unflagged, unlabeled targets per candidate category. It draws up to 20 per category in each confidence band from 0.85 to 0.90, 0.90 to 0.95, and 0.95 to 1.00, then fills vacancies from that category's remaining eligible objects. The output records stratum population and sample sizes. This design covers confidence ranges and both categories. Weight each stratum by its population for a combined estimate, and account for multiple targets from the same video.
+
 ## Scoring and outputs
 
 OpenAI CLIP ViT-B/32 compares masked crops with person prompts and a bank of visual non-person alternatives. Temporal bins favor views with larger visible masks. The filter predicts person when the mean per-frame person score reaches `--person-threshold`. Predicted-class confidence equals that mean for a person candidate and one minus that mean for a non-person candidate. Review flags cover confidence below `--confidence-threshold`, frame scores that disagree at the active person cutoff, a single visible view, fewer than 256 target pixels in every sampled view, and tracks with no visible evidence. Interpret confidence as a model score.

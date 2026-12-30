@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -138,13 +139,7 @@ class Dataset:
                 raise ValueError(f"{video_id}/{stem}: expected one matching RGB frame, found {files}")
             image_file = f"{video_id}/{files[0]}"
             mask_file = f"{video_id}/{stem}.png"
-            labels = read_mask(self.masks / mask_file)
-            if labels.dtype.kind == "u" and labels.dtype.itemsize <= 2:
-                histogram = np.bincount(labels.ravel()).tolist()
-                counts = {obj: histogram[obj] for obj in mask_ids[stem] if obj < len(histogram)}
-            else:
-                ids, pixels = np.unique(labels, return_counts=True)
-                counts = dict(zip(ids.tolist(), pixels.tolist()))
+            counts = mask_pixel_counts(self.masks / mask_file, mask_ids[stem])
             for object_id in mask_ids[stem]:
                 if pixels := counts.get(object_id, 0):
                     visible[object_id].append(View(files[0], image_file, mask_file, pixels))
@@ -173,11 +168,31 @@ class Dataset:
         return rgb, selected
 
 
-def read_mask(path):
+@contextmanager
+def indexed_png(path):
     with Image.open(path) as mask:
         if mask.format != "PNG" or mask.mode not in MASK_MODES:
             raise ValueError(f"{path}: expected an indexed or integer PNG, got {mask.format}/{mask.mode}")
+        yield mask
+
+
+def read_mask(path):
+    with indexed_png(path) as mask:
         return np.array(mask)
+
+
+def mask_pixel_counts(path, object_ids):
+    with indexed_png(path) as mask:
+        if mask.mode in {"P", "L"}:
+            # Pillow counts indices directly and avoids a frame-sized integer conversion.
+            histogram = mask.histogram()
+            return {obj: histogram[obj] for obj in object_ids if obj < len(histogram)}
+        labels = np.array(mask)
+    if labels.dtype.kind == "u" and labels.dtype.itemsize <= 2:
+        histogram = np.bincount(labels.ravel()).tolist()
+        return {obj: histogram[obj] for obj in object_ids if obj < len(histogram)}
+    ids, pixels = np.unique(labels, return_counts=True)
+    return dict(zip(ids.tolist(), pixels.tolist()))
 
 
 def masked_crop(rgb, mask):

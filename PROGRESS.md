@@ -1,10 +1,18 @@
 # Project Progress
 
+## Independent holdout and remaining training videos, 30 December 2026
+
+- Matched all 37 sealed labels and their provenance against the checkpoint and copied the labels, holdout evaluation and frozen configuration into a local hash-verified snapshot. Verified 6 TP, 28 TN, 2 FP, 0 FN, 94.44% accuracy, 75.00% precision, 100.00% recall and 85.71% F1 on 36 resolved targets. One target was unresolvable.
+- The observed recall covers six people, and both false positives came from one video. The 0.85 review rule flagged 24 of 37 targets and both errors.
+- Started checkpointed CPU classification for the 3,566 remaining training videos with the frozen 0.51 and 0.85 cutoffs. The Windows task restarts the worker after interruption. Verified completion generates the complete manifests, a separate training-scope export that excludes all 20 holdout videos, a review queue and a stratified confident audit.
+
+See [holdout findings](MOSEV2_PILOT_RESULTS.md#independent-calibrated-holdout-30-december-2026) and [full-run operating steps](docs/MOSEV2_PERSON_FILTER.md#process-the-remaining-training-videos).
+
 ## Calibrated production run, 30 December 2026
 
 - Added `--person-threshold` and development-only reuse of saved frame scores. Both cutoffs and the development score source persist per run. Older baseline checkpoints retain their original storage and use a 0.50 person cutoff.
 - Registered `calibrated` with cutoffs 0.51 and 0.85. Reused the saved frame scores for 179 targets across 80 development videos. The production evaluator reproduced 17 TP, 146 TN, nine FP, three FN, and 96 review flags. Baseline artifacts and human labels matched their original state after registration.
-- Reopened the completed run and verified 80 checkpoint skips and stable output digests. Synthetic tests cover interrupted registration, persisted thresholds, and the blind holdout and score-source gates. The real holdout remains unscored.
+- Reopened the completed run and verified 80 checkpoint skips and stable output digests. Synthetic tests cover interrupted registration, persisted thresholds, and the blind holdout and score-source gates. Holdout scoring followed the development handoff.
 
 See [production results](MOSEV2_PILOT_RESULTS.md#production-calibrated-run) and [holdout operating steps](docs/MOSEV2_PERSON_FILTER.md#blind-holdout-review-and-sealing).
 

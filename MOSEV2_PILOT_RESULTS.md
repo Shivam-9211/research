@@ -2,11 +2,31 @@
 
 Windows verification on 29 December 2026, branch `research/mosev2-person-filter`. The checkout started at `b810d3565af0d80e0c44eaa0c5a967d7a5bbddd3`.
 
+## Independent calibrated holdout, 30 December 2026
+
+Verified the frozen `calibrated` CPU configuration with a 0.51 person cutoff and a 0.85 review confidence cutoff. The 37 sealed labels, including reviewer provenance, matched the checkpoint. The 20 holdout videos were all complete, and the two error records matched the scored objects. Of 37 targets, 36 were resolved and one was unresolvable. All 37 received a prediction.
+
+| Measure | Verified result |
+| --- | ---: |
+| True positives / true negatives | 6 / 28 |
+| False positives / false negatives | 2 / 0 |
+| Accuracy | 34/36 (94.44%) |
+| Person precision | 6/8 (75.00%) |
+| Person recall | 6/6 (100.00%) |
+| Person F1 | 85.71% |
+| Abstentions | 0 |
+| Targets flagged for review | 24/37 (64.86%) |
+| Errors flagged for review | 2/2 |
+
+Both false positives occurred in one video. Targets within a video may share scene conditions and failure modes. The observed 100% recall covers six people. Under an independent binomial model, six successes in six trials give a two-sided exact 95% interval of about 54.1% to 100%, and the video clustering limits that interpretation. One missed person would drop recall to 83.3% on this sample. Precision is based on eight resolved person predictions. The unresolvable target was excluded from performance metrics and included in the review workload. Independent re-labeling, calibration, and accuracy on the remaining videos are still unmeasured.
+
+The local `results/mosev2_person/holdout_snapshot` folder preserves copies of the sealed labels, holdout evaluation, frozen configuration, pilot membership, and pre-full-run manifests. Its `sha256.json` records all six digests. The sealed CSV SHA-256 is `6a75826f59ed42498ef2d9fad189acde853b3b883f362fcf52c5bc38d47c4737` and the evaluation SHA-256 is `71d0e2199f5c41378cc99b7d3ab35a9ee9c822550acaeb003851b1b05abe4a93`. The remaining-video run keeps this holdout outside its training-scope export. [Full-run operating guide](docs/MOSEV2_PERSON_FILTER.md#process-the-remaining-training-videos)
+
 ## Production calibrated run
 
 The Windows checkpoint now contains a separate `calibrated` run with person cutoff 0.51, review confidence cutoff 0.85, and `baseline` as the development score source. Registration reused scores for all 80 development videos and 179 targets with zero dataset reads or CLIP inference. The production evaluation reproduced 17 TP, 146 TN, nine FP, three FN, zero abstentions, and 96 targets with review reasons. All 12 classification errors had review reasons. The 96 describes the flags before human review, and the current labels already cover all 179 targets.
 
-A production rerun with the configuration flags omitted restored the saved configuration and skipped all 80 completed videos. It read zero cached scores and reproduced the same output digests. The baseline files and checkpoint rows, manual labels and corrected-label snapshot matched before and after registration. The calibrated run has zero holdout predictions and the holdout remains available for independent blind review.
+A production rerun with the configuration flags omitted restored the saved configuration and skipped all 80 completed videos. It read zero cached scores and reproduced the same output digests. The baseline files and checkpoint rows, manual labels and corrected-label snapshot matched before and after registration. The holdout was unscored at that handoff. Its subsequent independent evaluation is recorded above.
 
 Local output files are `results/mosev2_person/calibrated/manifest.csv`, `manifest.json`, and `evaluation_development.json`. The verification log is `results/mosev2_person/development_thresholds/production_calibrated.log`. The operating guide contains the commands for [blind review and sealing](docs/MOSEV2_PERSON_FILTER.md#blind-holdout-review-and-sealing) and [later holdout evaluation](docs/MOSEV2_PERSON_FILTER.md#calibrated-holdout-evaluation-after-authorization).
 
@@ -198,4 +218,4 @@ $py = ".\.venv-mosev2\Scripts\python.exe"
 
 ## Pending research
 
-The cutoffs were selected on 175 resolved development targets including only 20 people. One additional miss changes recall by five percentage points. The four unresolvable cases, related targets within videos and lack of an independent result limit interpretation. The error audit describes plausible contributors using sampled views. Controlled crop, mask or prompt comparisons are still needed to establish causes. Independent holdout validation and reproducibility of human labels remain open. This analysis used only saved development scores. Holdout prediction access, full-dataset classification, tracker evaluation and model training are outside this result.
+The cutoffs were selected on 175 resolved development targets including 20 people. One additional miss changes development recall by five percentage points. Four unresolvable development cases and related targets within videos limit interpretation. The error audit describes plausible contributors from sampled views. Controlled crop, mask or prompt comparisons, human label agreement, manual review of full-run candidates, and tracker evaluation remain open. This development analysis used only saved development scores. The independent holdout results are reported separately above.
