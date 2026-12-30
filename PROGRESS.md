@@ -1,5 +1,14 @@
 # Project Progress
 
+## Corrected development review and threshold analysis, 30 December 2026
+
+- The human reviewer replaced an initial pass that contained annotation errors with a complete re-review. The frozen local snapshot contains 179 corrected labels with provenance. The read-only audit verified 175 resolved targets, four unresolvable targets and the original baseline counts of 17 TP, 143 TN, 12 FP and three FN. The checkpoint and baseline artifacts matched their input digests.
+- Audited the sampled views for all 15 baseline errors. Small or truncated masks, partial visibility, ambiguous crops and reduced scene context recur among the errors. All three missed people had large sampled masks.
+- Selected a 0.51 person cutoff and a separate 0.85 review confidence cutoff from the stored development scores. Accuracy increased from 91.43% to 93.14%, precision from 58.62% to 65.38% and F1 from 69.39% to 73.91%. Recall remained 85.00%. The proposed review queue flags all 12 residual errors and takes 96 of 179 targets, up from 76.
+- Saved the comparison, full threshold sweeps, performance graphs and per-target error analysis. Five focused MOSEv2 tests passed. Independent validation, human label agreement, and a measured review-time comparison remain open.
+
+See [the corrected evaluation and evidence](MOSEV2_PILOT_RESULTS.md).
+
 ## MOSEv2 person-category preprocessing, 29 December 2026
 
 - Verified all eight Windows download sizes and SHA-256 digests against the pinned release. Both extraction markers matched. The training and validation filename inventories were complete, and sampled RGB JPEGs and indexed masks decoded with matching dimensions.
@@ -9,7 +18,7 @@
 - Verified checkpoint recovery on the completed Windows run. The rerun made zero mask scans, crop reads and model loads. The logical checkpoint and manifest digests matched before and after.
 - Verified the browser reviewer on four real development targets across Pending, All targets and Uncertain. All 16 images with overlays and crops rendered. Production manual labels remain at zero.
 - After the fixes, the Windows repository suite passed 125 tests. The opt-in scheduler test and the SAM 3.1 GPU smoke test were skipped. The dedicated CPU environment passed all three MOSEv2 person-filter tests, including synthetic interruption and recovery.
-- Pending research includes human development verification, scoring configuration selection, blind holdout labeling and later authorized holdout inference. Full-dataset classification, tracker evaluation and model training are deferred.
+- At the December 29 handoff, human development verification and threshold selection were pending. The December 30 evaluation above records the completed re-review and the recommended development configuration.
 
 See [the Windows pilot results](MOSEV2_PILOT_RESULTS.md) and [the operating guide](docs/MOSEV2_PERSON_FILTER.md).
 

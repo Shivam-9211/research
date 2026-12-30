@@ -57,7 +57,7 @@ class ClipScorer:
             return ((person - other) * logit_scale).sigmoid().tolist()
 
 
-def summarize(scores, views, threshold):
+def summarize(scores, views, threshold, *, person_threshold=0.5):
     if len(scores) != len(views) or any(not math.isfinite(s) or not 0 <= s <= 1 for s in scores):
         raise ValueError("CLIP returned invalid per-frame scores")
     if not scores:
@@ -66,18 +66,19 @@ def summarize(scores, views, threshold):
             "review_reasons": ["no_visible_mask"], "frame_scores": [],
         }
     person_score = sum(scores) / len(scores)
-    confidence = max(person_score, 1 - person_score)
+    person = person_score >= person_threshold
+    confidence = person_score if person else 1 - person_score
     reasons = []
     if confidence < threshold:
         reasons.append("low_confidence")
-    if min(scores) < 0.5 <= max(scores):
+    if min(scores) < person_threshold <= max(scores):
         reasons.append("frame_disagreement")
     if len(scores) < 2:
         reasons.append("single_visible_view")
     if max(view.pixels for view in views) < 256:
         reasons.append("small_masks")
     return {
-        "predicted_category": "person" if person_score >= 0.5 else "non-person",
+        "predicted_category": "person" if person else "non-person",
         "confidence": confidence, "person_score": person_score, "review_reasons": reasons,
         "frame_scores": scores,
     }

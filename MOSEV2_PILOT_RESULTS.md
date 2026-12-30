@@ -2,7 +2,65 @@
 
 Windows verification on 29 December 2026, branch `research/mosev2-person-filter`. The checkout started at `b810d3565af0d80e0c44eaa0c5a967d7a5bbddd3`.
 
-## Development classification results
+## Corrected development evaluation, 30 December 2026
+
+The reviewer identified human annotation errors in the initial pass and replaced it with a complete re-review of all 179 development targets. The read-only checkpoint audit verified 175 resolved labels, including 20 person and 155 non-person, and four unresolvable labels. The recomputed baseline matched the saved development evaluation and its 15 error IDs. The review table stores one current label and provenance record per target.
+
+The corrected labels and their existing reviewer, note and timestamp fields are preserved locally in `results/mosev2_person/development_thresholds/corrected_development_labels.csv`. Snapshot SHA-256 is `b6aaa5351a0c71fa113a73f7fb62a0f729eee902d4b4601d88cf50ff24766dcf`. The checkpoint and original baseline CSV, JSON and evaluation remained byte-for-byte identical during this analysis. Their digests are recorded in `results/mosev2_person/development_thresholds/baseline_input_sha256.json`.
+
+### Baseline and recommended configuration
+
+Use **0.51** as the person score cutoff and **0.85** as the review confidence cutoff for the next independently evaluated configuration. This preserves the baseline's 17 true positives, removes three false positives, and sends all three remaining missed people to human review.
+
+| Measure | Original baseline | Recommended |
+| --- | ---: | ---: |
+| Person score cutoff | 0.50 | **0.51** |
+| Review confidence cutoff | 0.80 | **0.85** |
+| True positives | 17 | 17 |
+| True negatives | 143 | 146 |
+| False positives | 12 | 9 |
+| False negatives | 3 | 3 |
+| Accuracy | 91.43% | **93.14%** |
+| Person precision | 58.62% | **65.38%** |
+| Person recall | 85.00% | 85.00% |
+| Person F1 | 69.39% | **73.91%** |
+| Abstentions | 0 | 0 |
+| Targets flagged for review | 76/179 (42.46%) | 96/179 (53.63%) |
+| Remaining errors flagged | 14/15 (93.33%) | 12/12 (100%) |
+| False negatives flagged | 2/3 | 3/3 |
+
+Automatic metrics use the 175 resolved human labels. Workload counts apply the flags to all 179 targets as if they were awaiting review. The recommended workload is 20 additional targets. A flag routes a case to a reviewer and leaves its automatic decision in the metric counts. Actual review time and realized accuracy after triage were outside this comparison.
+
+### Threshold sweeps
+
+The analysis reuses the stored mean and per-view person scores. It classifies a target as a person when the mean score reaches the person cutoff. Predicted-class support equals the mean person score for person candidates and one minus that score for non-person candidates. Review flags use support below the review cutoff, frame decisions that cross the active person cutoff, a single visible view, small masks, or missing visible evidence.
+
+The person cutoff sweep covered 0.00 to 1.00 in 0.01 steps with the review cutoff fixed at 0.80. With a 50% minimum precision, the highest available recall was 85%. The sweep selected the highest precision at that recall, with ties favoring the lower cutoff. A cutoff of 0.52 tied 0.51. At 0.53 recall dropped to 80%. Lower cutoffs recovered more people at a substantial precision cost.
+
+| Person cutoff | Precision | Recall | False positives | False negatives |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.15 | 20.20% | 100% | 79 | 0 |
+| 0.27 | 32.20% | 95% | 40 | 1 |
+| 0.30 | 33.33% | 90% | 36 | 2 |
+| 0.50 | 58.62% | 85% | 12 | 3 |
+| 0.51 | 65.38% | 85% | 9 | 3 |
+| 0.60 | 68.18% | 75% | 7 | 5 |
+
+The separate review sweep covered 0.50 to 1.00 in 0.01 steps at each fixed person cutoff of 0.50 and 0.51. At 0.51, a review cutoff of 0.85 was the lowest tested value to flag every remaining false negative.
+
+| Review confidence cutoff at person cutoff 0.51 | Targets flagged | Errors flagged | False negatives flagged |
+| ---: | ---: | ---: | ---: |
+| 0.75 | 61 | 9/12 | 2/3 |
+| 0.80 | 76 | 11/12 | 2/3 |
+| 0.84 | 90 | 11/12 | 2/3 |
+| 0.85 | 96 | 12/12 | 3/3 |
+| 0.90 | 126 | 12/12 | 3/3 |
+
+The per-target audit covers all 15 baseline errors and 49 saved views. Seven false positives had largest sampled masks below 3,000 pixels, and three had just one visible view. All three false negatives had largest masks above 260,000 pixels. The views support hypotheses involving truncation, occlusion, low detail, ambiguous objects and loss of scene context. [Per-target error analysis](docs/mosev2-development/ERROR_ANALYSIS.md)
+
+The comparison, full sweeps and graphs are saved with the analysis. From the repository root, regenerate them with `.\.venv\Scripts\python.exe -m src.mosev2_thresholds` using the existing environment with Matplotlib. [Comparison CSV](docs/mosev2-development/comparison.csv), [JSON](docs/mosev2-development/threshold_analysis.json), [sweep CSV](docs/mosev2-development/threshold_sweep.csv), [performance comparison](docs/mosev2-development/performance_comparison.png), [threshold trade-offs](docs/mosev2-development/threshold_tradeoffs.png)
+
+## Original development classification run, 29 December 2026
 
 The `baseline` run started with zero completed videos and exited successfully in 160.85 seconds. The preparation and classification logs recorded zero processing errors.
 
@@ -19,7 +77,7 @@ The `baseline` run started with zero completed videos and exited successfully in
 
 The 76 uncertain predictions are included in the two candidate counts. Review flags can co-occur. The run recorded 70 low-confidence flags, 45 frame disagreements, five single-view targets and one small-mask flag. CLIP scored 685 sampled views. Per-target confidence ranged from 0.503108 to 0.995033. These are uncalibrated model scores.
 
-## Manifests and checkpoint recovery
+## Original manifest and checkpoint recovery audit
 
 SQLite integrity and foreign-key checks passed. The two manifests agreed field by field and matched the checkpoint and the complete 179-target development key set from the pinned metadata. The audit found zero missing or duplicate keys. It recomputed candidate categories, confidence and review flags from the finite per-view scores and verified each sampled frame reference against the metadata. The database contained 216 prepared targets, 179 development predictions and zero predictions for holdout or any video outside the pilot.
 
@@ -104,11 +162,12 @@ Paths are relative to the repository root.
 
 ## Automated tests
 
+- The re-review and threshold analysis tests in `.venv-mosev2` passed all five focused tests with `python -m pytest -q tests/test_mosev2_person.py tests/test_mosev2_thresholds.py`. Coverage includes threshold boundaries, review invariance of automatic decisions, development-only reads, preservation of source bytes, and the original classification and checkpoint behavior.
 - Repository suite in the existing Windows environment using `python -m pytest -ra` after the fix. **125 passed, 2 skipped** in 172.80 seconds. The scheduler test is opt-in. The real SAM 3.1 test requires a suitable GPU runtime and checkpoint.
 - MOSEv2 person-filter suite in `.venv-mosev2` using `python -m pytest -q tests/test_mosev2_person.py`. **3 passed** in 16.93 seconds.
 - The synthetic checkpoint test stops during a video, resumes from the last committed video, and verifies that the second completed scoring rerun makes zero scoring calls. The preparation regression test checks that a completed rerun makes zero mask scan calls and reports the reuse explicitly. The synthetic HTTP test exercises label submission and persistence using test fixtures.
 
-## Human verification
+## Original browser verification, 29 December 2026
 
 Chrome `159.0.8154.113` rendered four real development targets on Windows. **Pending** opened `pjc50hsl/1` and advanced to `1f9dul1j/1`. **All targets** opened `ae42601c/1`, and **Uncertain** opened `w2bt6b8j/1`. All 16 requested images with overlays and crops rendered. The form controls were present, an invalid submission returned HTTP 403, and a holdout image request from the development reviewer returned HTTP 404. The production review table contained zero labels after the check.
 
@@ -131,4 +190,4 @@ $py = ".\.venv-mosev2\Scripts\python.exe"
 
 ## Pending research
 
-The production manual label table is empty at this handoff. Human development verification and the corresponding accuracy, false-positive, false-negative and abstention analysis remain pending. After development review, the research protocol calls for selecting the scoring configuration, completing and sealing the independent holdout labels, and separately authorizing holdout scoring. Full-dataset classification, tracker evaluation and model training are later research stages.
+The cutoffs were selected on 175 resolved development targets including only 20 people. One additional miss changes recall by five percentage points. The four unresolvable cases, related targets within videos and lack of an independent result limit interpretation. The error audit describes plausible contributors using sampled views. Controlled crop, mask or prompt comparisons are still needed to establish causes. Independent holdout validation and reproducibility of human labels remain open. This analysis used only saved development scores. Holdout prediction access, full-dataset classification, tracker evaluation and model training are outside this result.
