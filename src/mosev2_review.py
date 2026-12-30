@@ -1,9 +1,12 @@
 """Local browser review of MOSEv2 evidence and manual verification."""
 
+from contextlib import closing
+import csv
 import html
 import io
 import json
 import secrets
+import sqlite3
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -24,6 +27,10 @@ img {display: block; width: 100%; height: auto; margin-bottom: 8px;}
 input, button {font: inherit; padding: 8px; border-radius: 5px; border: 1px solid #71819b;}
 input {width: min(100%, 420px); box-sizing: border-box;} button {cursor: pointer;}
 form p {margin: 12px 0;} button[value="person"] {background: #9ad7ff; color: #101921;}
+progress {width: min(100%, 400px); accent-color: #9ad7ff;}
+table {border-collapse: collapse; margin: 12px 0;} th, td {text-align: left; padding: 8px 12px;
+    border-bottom: 1px solid #404c60;}
+@media (max-width: 450px) { th, td {padding: 6px;} }
 """
 
 
@@ -97,10 +104,10 @@ def review_page(rows, index, queue, scope, token, sealed, browse_queues):
         <div class="grid">{frames}</div>""")
 
 
-def document(body):
+def document(body, title="MOSEv2 person review"):
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>MOSEv2 person review</title><style>{STYLE}</style></head><body>{body}</body></html>"""
+    <title>{html.escape(title)}</title><style>{STYLE}</style></head><body>{body}</body></html>"""
 
 
 def view_png(dataset, track, view_index):
@@ -116,6 +123,39 @@ def view_png(dataset, track, view_index):
     return buffer.getvalue()
 
 
+class LoopbackReviewHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, body, mime):
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
+                         "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def trusted_host(self):
+        if self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}":
+            return True
+        self.send_error(403, "Open the loopback address printed by the review command")
+        return False
+
+    def read_form(self, token):
+        length = int(self.headers.get("Content-Length", "0"))
+        if not 0 < length <= 8192:
+            raise ValueError("Invalid form size")
+        data = parse_qs(self.rfile.read(length).decode("utf-8"))
+        if not secrets.compare_digest(data.get("token", [""])[0].encode("utf-8"), token.encode("utf-8")):
+            self.send_error(403, "Reload the review page and retry")
+            return None
+        return data
+
+
 def review_server(dataset, study, scope, run, reviewer, port):
     queues = {"pending": "Pending", "all": "All targets"}
     if scope == "holdout":
@@ -124,29 +164,25 @@ def review_server(dataset, study, scope, run, reviewer, port):
         study.run_config(run)
         queues["uncertain"] = "Uncertain"
     token = secrets.token_urlsafe(32)
+    protected = set()
+    sample = study.directory / "full_processing" / "confident_audit.csv"
+    audit_db = study.directory / "quality_review" / "audit.sqlite3"
+    if scope == "full" and sample.is_file():
+        with sample.open(newline="", encoding="utf-8-sig") as file:
+            protected = {(row["video_id"], int(row["object_id"])) for row in csv.DictReader(file)}
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def reply(self, body, mime):
-            self.send_response(200)
-            self.send_header("Content-Type", mime)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy",
-                             "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
-                             "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
-            self.end_headers()
-            self.wfile.write(body)
-
-        def trusted_host(self):
-            if self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}":
-                return True
-            self.send_error(403, "Open the loopback address printed by the review command")
+    def audit_locked(video_id, object_id):
+        if (video_id, object_id) not in protected:
             return False
+        if not audit_db.is_file():
+            return True
+        try:
+            with closing(sqlite3.connect(audit_db.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                return db.execute("SELECT 1 FROM metadata WHERE key = 'sealed_at'").fetchone() is None
+        except sqlite3.Error:
+            return True
 
+    class Handler(LoopbackReviewHandler):
         def do_GET(self):
             if not self.trusted_host():
                 return
@@ -156,6 +192,9 @@ def review_server(dataset, study, scope, run, reviewer, port):
                 if route.path == "/view":
                     video_id = query["video"][0]
                     object_id, view_index = int(query["object"][0]), int(query["view"][0])
+                    if audit_locked(video_id, object_id):
+                        self.send_error(403, "Open this target in the blind confident audit")
+                        return
                     record = study.db.execute("""
                         SELECT e.payload FROM evidence e JOIN video v ON v.id = e.video_id
                         WHERE v.scope = ? AND e.video_id = ? AND e.object_id = ?
@@ -177,7 +216,17 @@ def review_server(dataset, study, scope, run, reviewer, port):
                     rows = [row for row in rows if json.loads(row["prediction"])["review_reasons"]]
                 index = int(query.get("item", ["0"])[0]) % max(1, len(rows))
                 sealed = scope == "holdout" and study.setting("holdout_sealed") is not None
-                body = review_page(rows, index, queue, scope, token, sealed, queues)
+                if rows and audit_locked(rows[index]["video_id"], rows[index]["object_id"]):
+                    previous = html.escape(page_link((index - 1) % len(rows), queue))
+                    following = html.escape(page_link((index + 1) % len(rows), queue))
+                    body = document(f"""
+                        <h1>Blind confident audit target</h1>
+                        <p>Open the dedicated audit interface to review this target.</p>
+                        <nav aria-label="Target navigation"><a href="{previous}">Previous</a>
+                          <a href="{following}">Next</a><a href="?queue=uncertain">Uncertain</a></nav>
+                    """)
+                else:
+                    body = review_page(rows, index, queue, scope, token, sealed, queues)
                 self.reply(body.encode("utf-8"), "text/html; charset=utf-8")
             except (KeyError, IndexError):
                 self.send_error(404, "Review target or queue unavailable")
@@ -191,18 +240,16 @@ def review_server(dataset, study, scope, run, reviewer, port):
                 self.send_error(404)
                 return
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 8192:
-                    raise ValueError("Invalid form size")
-                data = parse_qs(self.rfile.read(length).decode("utf-8"))
-                if not secrets.compare_digest(data.get("token", [""])[0], token):
-                    self.send_error(403, "Reload the review page and retry")
+                data = self.read_form(token)
+                if data is None:
                     return
                 video_id = data["video"][0]
                 object_id = int(data["object"][0])
                 video = study.db.execute("SELECT scope FROM video WHERE id = ?", (video_id,)).fetchone()
                 if not video or video[0] != scope:
                     raise ValueError("Target is outside the selected review scope")
+                if audit_locked(video_id, object_id):
+                    raise ValueError("Open this target in the blind confident audit")
                 queue = data["queue"][0]
                 index = int(data["item"][0])
                 if queue not in queues:

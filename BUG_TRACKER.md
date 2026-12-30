@@ -10,6 +10,8 @@
 | MOSE-014 | Resolved | Repeating completed preparation printed one progress line per cached video. Preparation now reports reused checkpoints and newly scanned videos explicitly. The regression test reproduced the misleading output and now passes with mask scanning blocked during the rerun. |
 | MOSE-015 | Resolved in setup | A fresh Windows virtual environment tried to build `typing-extensions` from source and failed to find `flit_core` on the PyTorch CPU index. The setup guide uses that index for the CPU wheels and installs their dependencies from the default Python package index. |
 | MOSE-016 | Corrected by human re-review | The initial development labels contained human annotation errors. The reviewer replaced them with a complete re-review of 179 targets. The current labels and provenance were verified and preserved in a local snapshot. The schema retains the latest revision per target, so the correction count and inter-reviewer agreement remain unmeasured. |
+| MOSE-017 | Addressed in review tooling | The original confident sample is grouped by prediction and its full-review links can expose model output. The dedicated audit shuffles the display order, withholds model fields and results until all labels are finalized, and stores audit annotations separately. The ordinary full reviewer also shields the pending audit targets. |
+| MOSE-018 | Open, human verification | The full run flags 3,971 remaining-training targets. The ranked plan covers both predicted categories. The separate 120-target confident audit estimates quality only in the 3,444-target confident population after human review. [Review protocol](docs/MOSEV2_QUALITY_REVIEW.md) |
 
 See [MOSEv2 person-filter commands](docs/MOSEV2_PERSON_FILTER.md).
 

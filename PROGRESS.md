@@ -1,10 +1,19 @@
 # Project Progress
 
+## Blind quality audit, 30 December 2026
+
+- Verified the seven published full-run artifact hashes, the report hash at `2224a30`, and checkpoint coverage of 3,666 videos and 7,631 targets. The frozen 0.51 and 0.85 cutoffs, 179 corrected development labels, and 37 sealed holdout labels matched the stored records.
+- Initialized the original 120-target confident sample from 115 videos in a separate SQLite audit store. The review order is randomized and kept across sessions. Reviewers can examine the stored views, resume, and correct labels until finalization. The current audit has 0 of 120 human labels.
+- Prepared a ranked plan for 3,971 uncertain targets in 2,336 videos. It covers 1,345 predicted people and 2,626 predicted non-people. The first batch contains 50 from each category.
+- Finalization reveals the model outputs and enables agreement, error, and population-weighted reports. Ten focused tests passed. A read-only Chrome check displayed the real audit and verified four masked overlay/crop views with no label changes. Agreement results await human verification.
+
+See [audit and review commands](docs/MOSEV2_QUALITY_REVIEW.md) and [the full-run report](MOSEV2_FULL_RESULTS.md).
+
 ## Independent holdout and remaining training videos, 30 December 2026
 
 - Matched all 37 sealed labels and their provenance against the checkpoint and copied the labels, holdout evaluation and frozen configuration into a local hash-verified snapshot. Verified 6 TP, 28 TN, 2 FP, 0 FN, 94.44% accuracy, 75.00% precision, 100.00% recall and 85.71% F1 on 36 resolved targets. One target was unresolvable.
 - The observed recall covers six people, and both false positives came from one video. The 0.85 review rule flagged 24 of 37 targets and both errors.
-- Started checkpointed CPU classification for the 3,566 remaining training videos with the frozen 0.51 and 0.85 cutoffs. The Windows task restarts the worker after interruption. Verified completion generates the complete manifests, a separate training-scope export that excludes all 20 holdout videos, a review queue and a stratified confident audit.
+- Completed checkpointed CPU classification for the 3,566 remaining training videos with the frozen 0.51 and 0.85 cutoffs. The verified full report records the complete manifests, training-scope export, 3,971-target review queue, and 120-target stratified audit. The training-scope export excludes all 20 holdout videos. [Full-run report](MOSEV2_FULL_RESULTS.md)
 
 See [holdout findings](MOSEV2_PILOT_RESULTS.md#independent-calibrated-holdout-30-december-2026) and [full-run operating steps](docs/MOSEV2_PERSON_FILTER.md#process-the-remaining-training-videos).
 

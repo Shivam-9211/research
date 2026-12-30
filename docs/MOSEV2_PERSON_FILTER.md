@@ -197,7 +197,7 @@ Watch `worker.log` for processing errors. `events.jsonl` records classification 
 
 Use the training-scope manifests for any future selection. To select human-confirmed people, require `verification_status=verified` and `verified_category=person`. The full-run classifier writes predictions and review reasons. Human verification comes from the manual review table.
 
-Start the remaining-video reviewer after export verification. Use **Uncertain** to inspect the queue. The review and audit CSVs also contain browser links that open their targets in **All targets**, which keeps the same target order as labels are saved.
+Use the dedicated [blind confident audit](MOSEV2_QUALITY_REVIEW.md) before ordinary full review. The audit preserves the frozen sample and reveals model outputs after all audit labels are finalized. For uncertain objects, use **Uncertain** in the regular reviewer or follow the ranked review plan. Its CSV links open targets in **All targets**, which keeps the same target order as labels are saved.
 
 ```powershell
 $py = ".\.venv-mosev2\Scripts\python.exe"
