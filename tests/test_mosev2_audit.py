@@ -15,6 +15,7 @@ from src.mosev2_audit import Audit, evaluate
 from src.mosev2_audit_inputs import priority_plan
 from src.mosev2_audit_review import audit_server
 from src.mosev2_data import Track, View
+from src.mosev2_uncertain_review import UncertainBatch, batch_server
 
 
 class FixtureFrames:
@@ -27,11 +28,11 @@ class FixtureFrames:
 
 
 @contextmanager
-def http_audit(directory):
+def http_audit(directory, store_type=Audit, build_server=audit_server):
     ready = Queue()
 
     def serve():
-        with closing(Audit(directory)) as audit, audit_server(FixtureFrames(), audit, "synthetic-reviewer", 0) as server:
+        with closing(store_type(directory)) as audit, build_server(FixtureFrames(), audit, "synthetic-reviewer", 0) as server:
             ready.put(server)
             server.serve_forever()
 
@@ -149,3 +150,57 @@ def test_uncertainty_plan_prioritizes_each_predicted_category():
     plan = priority_plan(rows, targets)
     assert [row["video_id"] for row in plan] == ["switch-neg", "switch-pos", "missing-view", "near", "tail"]
     assert [row["review_rank"] for row in plan] == list(range(1, 6))
+
+
+def test_uncertain_batch_blind_progress_restart_and_separate_export(tmp_path):
+    preserved = tmp_path / "audit_evaluation.json"
+    preserved.write_bytes(b"sealed statistical audit")
+    directory = tmp_path / "uncertain_batch"
+    planned = [{"video_id": f"batch-{i}", "object_id": 1, "review_rank": i,
+                "predicted_category": "person", "confidence": 0.654321} for i in range(1, 22)]
+    evidence = {(row["video_id"], 1): Track(1, 2, [
+        View(f"{j:05}.jpg", f'{row["video_id"]}/{j}.jpg', f'{row["video_id"]}/{j}.png', 169)
+        for j in range(2)
+    ]).as_json() for row in planned}
+    source = {"targets": 21, "selection": "Priority triage fixture"}
+    with closing(UncertainBatch(directory, create=True)) as batch:
+        batch.initialize(source, {"fixture": True}, planned, evidence)
+        positions = {row["item"]: row["priority_rank"] for row in batch.db.execute("SELECT item,priority_rank FROM target")}
+        assert [block["total"] for block in batch.blocks()] == [20, 1]
+        assert batch.progress()["labeled"] == 0
+
+    with http_audit(directory, UncertainBatch, batch_server) as base:
+        body = fetch(base + "?item=21").decode()
+        assert "Blind uncertainty review" in body and "Block 2 · 0/1" in body
+        assert "CLIP candidate" not in body and "0.654321" not in body and "batch-" not in body
+        assert body.count("<img ") == 2
+        token = re.search(r'name="token" value="([^"]+)"', body)[1]
+        with pytest.raises(HTTPError) as incomplete:
+            fetch(base + "finalize", {"token": token, "confirm": "yes"})
+        assert incomplete.value.code == 400
+        fetch(base + "label", {"token": token, "item": 21, "revision": 0, "label": "non-person"})
+
+    with closing(UncertainBatch(directory, create=True)) as batch:
+        batch.initialize(source, {"fixture": True}, planned, evidence)
+        assert {row["item"]: row["priority_rank"] for row in batch.db.execute("SELECT item,priority_rank FROM target")} == positions
+        assert batch.blocks()[1]["labeled"] == 1
+        for item in range(1, 21):
+            batch.save_label(item, "unresolvable", "synthetic-reviewer", "", 0)
+    with http_audit(directory, UncertainBatch, batch_server) as base:
+        body = fetch(base + "?item=21").decode()
+        assert "21 of 21 labels saved" in body and "Saved label: Non-person" in body
+        token = re.search(r'name="token" value="([^"]+)"', body)[1]
+        assert b"separate from the confident audit estimates" in fetch(
+            base + "finalize", {"token": token, "confirm": "yes"},
+        )
+        assert b"CLIP candidate" not in fetch(base + "?item=21")
+        with pytest.raises(HTTPError) as sealed:
+            fetch(base + "label", {"token": token, "item": 21, "revision": 1, "label": "person"})
+        assert sealed.value.code == 400
+
+    assert preserved.read_bytes() == b"sealed statistical audit"
+    content = (directory / "batch_labels.csv").read_text(encoding="utf-8")
+    assert "priority_rank" in content and "human_label" in content
+    assert "predicted_category" not in content and "confidence" not in content
+    receipt = json.loads((directory / "batch_label_receipt.json").read_bytes())
+    assert receipt["human_labels"] == {"unresolvable": 20, "non-person": 1}

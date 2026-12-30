@@ -8,6 +8,7 @@ import json
 import secrets
 import sqlite3
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from itertools import islice
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from PIL import Image, ImageOps
@@ -164,23 +165,34 @@ def review_server(dataset, study, scope, run, reviewer, port):
         study.run_config(run)
         queues["uncertain"] = "Uncertain"
     token = secrets.token_urlsafe(32)
-    protected = set()
+    protected = {}
     sample = study.directory / "full_processing" / "confident_audit.csv"
-    audit_db = study.directory / "quality_review" / "audit.sqlite3"
-    if scope == "full" and sample.is_file():
-        with sample.open(newline="", encoding="utf-8-sig") as file:
-            protected = {(row["video_id"], int(row["object_id"])) for row in csv.DictReader(file)}
+    quality = study.directory / "quality_review"
+    if scope == "full":
+        if sample.is_file():
+            with sample.open(newline="", encoding="utf-8-sig") as file:
+                for row in csv.DictReader(file):
+                    protected[row["video_id"], int(row["object_id"])] = ("confident audit", quality / "audit.sqlite3")
+        plan = quality / "uncertain_review_plan.csv"
+        if plan.is_file():
+            with plan.open(newline="", encoding="utf-8-sig") as file:
+                for row in islice(csv.DictReader(file), 100):
+                    protected[row["video_id"], int(row["object_id"])] = (
+                        "uncertainty batch", quality / "uncertain_batch_01" / "batch.sqlite3",
+                    )
 
-    def audit_locked(video_id, object_id):
-        if (video_id, object_id) not in protected:
-            return False
-        if not audit_db.is_file():
-            return True
+    def pending_review(video_id, object_id):
+        lock = protected.get((video_id, object_id))
+        if lock is None:
+            return None
+        name, path = lock
+        if not path.is_file():
+            return name
         try:
-            with closing(sqlite3.connect(audit_db.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-                return db.execute("SELECT 1 FROM metadata WHERE key = 'sealed_at'").fetchone() is None
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                return name if db.execute("SELECT 1 FROM metadata WHERE key = 'sealed_at'").fetchone() is None else None
         except sqlite3.Error:
-            return True
+            return name
 
     class Handler(LoopbackReviewHandler):
         def do_GET(self):
@@ -192,8 +204,9 @@ def review_server(dataset, study, scope, run, reviewer, port):
                 if route.path == "/view":
                     video_id = query["video"][0]
                     object_id, view_index = int(query["object"][0]), int(query["view"][0])
-                    if audit_locked(video_id, object_id):
-                        self.send_error(403, "Open this target in the blind confident audit")
+                    locked = pending_review(video_id, object_id)
+                    if locked:
+                        self.send_error(403, f"Open this target in the blind {locked}")
                         return
                     record = study.db.execute("""
                         SELECT e.payload FROM evidence e JOIN video v ON v.id = e.video_id
@@ -216,12 +229,13 @@ def review_server(dataset, study, scope, run, reviewer, port):
                     rows = [row for row in rows if json.loads(row["prediction"])["review_reasons"]]
                 index = int(query.get("item", ["0"])[0]) % max(1, len(rows))
                 sealed = scope == "holdout" and study.setting("holdout_sealed") is not None
-                if rows and audit_locked(rows[index]["video_id"], rows[index]["object_id"]):
+                locked = pending_review(rows[index]["video_id"], rows[index]["object_id"]) if rows else None
+                if locked:
                     previous = html.escape(page_link((index - 1) % len(rows), queue))
                     following = html.escape(page_link((index + 1) % len(rows), queue))
                     body = document(f"""
-                        <h1>Blind confident audit target</h1>
-                        <p>Open the dedicated audit interface to review this target.</p>
+                        <h1>Blind {locked} target</h1>
+                        <p>Open the dedicated blind review interface to review this target.</p>
                         <nav aria-label="Target navigation"><a href="{previous}">Previous</a>
                           <a href="{following}">Next</a><a href="?queue=uncertain">Uncertain</a></nav>
                     """)
@@ -248,8 +262,9 @@ def review_server(dataset, study, scope, run, reviewer, port):
                 video = study.db.execute("SELECT scope FROM video WHERE id = ?", (video_id,)).fetchone()
                 if not video or video[0] != scope:
                     raise ValueError("Target is outside the selected review scope")
-                if audit_locked(video_id, object_id):
-                    raise ValueError("Open this target in the blind confident audit")
+                locked = pending_review(video_id, object_id)
+                if locked:
+                    raise ValueError(f"Open this target in the blind {locked}")
                 queue = data["queue"][0]
                 index = int(data["item"][0])
                 if queue not in queues:

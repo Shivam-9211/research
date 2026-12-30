@@ -4,6 +4,8 @@ The full run at `2224a3011afa1d3ee448b02eceac5c064c95b47f` was checked against t
 
 ## Open the blind audit
 
+The confident audit has been finalized. Read the [verified results, three case analyses, and statistical limitations](mosev2-development/CONFIDENT_AUDIT_RESULTS.md). The following commands document the original audit workflow.
+
 Run from the repository root in PowerShell. Preparation has already been run on the Windows host. The first command initializes or rechecks the same audit sample and review plan when reproducing the setup.
 
 ```powershell
@@ -54,9 +56,27 @@ Use the generated `uncertain_review_plan.csv` and `uncertain_review_summary.json
 
 Within each category and priority, review scores closest to the frozen 0.51 person cutoff first. The plan alternates predicted non-person and person while both have pending targets, beginning with non-person to look for missed people. The first 100-target batch contains 50 from each category. Continue through the remaining non-person targets after the person list is exhausted.
 
-After the blind audit is finalized, start the ordinary full reviewer and use the plan's links to open the listed targets. The plan is triage for manual verification. Its ordering is separate from the probability sample used for the quality estimates.
+## Open the blind uncertainty batch
+
+Batch 1 preserves exactly priority ranks 1–100, with 50 predicted people and 50 predicted non-people. Its display order is shuffled once and persists in a separate SQLite database. The five navigation blocks of 20 are for tracking progress. The labels are prioritized triage and are kept apart from the statistically representative confident sample.
+
+Run from the repository root. Batch preparation has already been completed on the Windows host. If you need to recheck it, `& $py -m src.mosev2_uncertain_review prepare` verifies and preserves the sealed confident audit and validates the same ranked batch.
 
 ```powershell
 $py = ".\.venv-mosev2\Scripts\python.exe"
-& $py -m src.mosev2_person --run calibrated review full --reviewer "your-stable-reviewer-id" --port 8765
+& $py -m src.mosev2_uncertain_review review --reviewer "your-stable-reviewer-id" --port 8767
 ```
+
+Open [the local blind uncertainty batch](http://127.0.0.1:8767/). Review the highlighted object and isolated crop across all available saved views. Save **Person**, **Non-person**, or **Unresolvable**. Use **Previous**, **Next**, or the block links to revisit and correct labels. **Resume pending** finds an unlabeled item after stopping and reopening the server. The batch interface hides predictions, confidence scores, and priority ranks during review. The ordinary full reviewer shields pending batch targets. Keep the prediction CSV and ranked plan closed while labeling the batch.
+
+After checking all 100 labels, select **Finalize batch labels** to lock and export them. The batch database, human label CSV, and provenance receipt live under `results/mosev2_person/quality_review/uncertain_batch_01`. The primary checkpoint, finalized confident audit, development labels and holdout labels are separate. The exported batch labels carry no probability weights or accuracy estimate.
+
+Use these commands from another PowerShell window to check progress or regenerate the sealed CSV.
+
+```powershell
+$py = ".\.venv-mosev2\Scripts\python.exe"
+& $py -m src.mosev2_uncertain_review status
+& $py -m src.mosev2_uncertain_review export
+```
+
+Run `export` after finalizing. Ranks 101 onward remain in the existing plan for later review.

@@ -1,11 +1,19 @@
 # Project Progress
 
+## Finalized confident audit and first uncertainty batch, 30 December 2026
+
+- Verified the sealed 120-target audit against the original sample, full-run predictions, human label provenance and existing exports. Counts were 119 resolved, one unresolvable, 57 TP, 60 TN, two FP and zero FN. Agreement was 98.32% observed and 99.50% weighted to the 3,444-target confident population.
+- Inspected 12 saved views across the two errors and the unresolvable target. Both errors involved marble-like objects. The third target remains unresolvable near a distant sailboat. All three cases came from the predicted-person 0.85–0.90 band.
+- Preserved the finalized audit and its exact exports in a local hash-verified snapshot. Initialized the first 100 uncertain targets in a separate blind checkpoint with five progress blocks. It contains 50 candidates from each predicted category and starts with zero human labels. Eleven focused tests passed, and a read-only Chrome check displayed four real views without changing either review store.
+
+See [finalized audit findings](docs/mosev2-development/CONFIDENT_AUDIT_RESULTS.md) and [first batch review commands](docs/MOSEV2_QUALITY_REVIEW.md#open-the-blind-uncertainty-batch).
+
 ## Blind quality audit, 30 December 2026
 
 - Verified the seven published full-run artifact hashes, the report hash at `2224a30`, and checkpoint coverage of 3,666 videos and 7,631 targets. The frozen 0.51 and 0.85 cutoffs, 179 corrected development labels, and 37 sealed holdout labels matched the stored records.
 - Initialized the original 120-target confident sample from 115 videos in a separate SQLite audit store. The review order is randomized and kept across sessions. Reviewers can examine the stored views, resume, and correct labels until finalization. The current audit has 0 of 120 human labels.
 - Prepared a ranked plan for 3,971 uncertain targets in 2,336 videos. It covers 1,345 predicted people and 2,626 predicted non-people. The first batch contains 50 from each category.
-- Finalization reveals the model outputs and enables agreement, error, and population-weighted reports. Ten focused tests passed. A read-only Chrome check displayed the real audit and verified four masked overlay/crop views with no label changes. Agreement results await human verification.
+- Finalization reveals the model outputs and enables agreement, error, and population-weighted reports. Ten focused tests passed during setup. A read-only Chrome check displayed four real overlay/crop views. The completed human audit is recorded above.
 
 See [audit and review commands](docs/MOSEV2_QUALITY_REVIEW.md) and [the full-run report](MOSEV2_FULL_RESULTS.md).
 

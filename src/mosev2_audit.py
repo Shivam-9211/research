@@ -14,37 +14,47 @@ from .mosev2_audit_inputs import key, save_plan, verify_inputs
 from .mosev2_data import Dataset
 from .mosev2_study import LABELS, ratio, write_csv, write_json
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS target (
-    item INTEGER PRIMARY KEY, video_id TEXT NOT NULL, object_id INTEGER NOT NULL, evidence TEXT NOT NULL,
-    predicted_category TEXT NOT NULL, confidence REAL NOT NULL, confidence_band TEXT NOT NULL,
-    stratum_population INTEGER NOT NULL, stratum_sample INTEGER NOT NULL, UNIQUE(video_id, object_id)
-);
+METADATA_SCHEMA = "CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+LABEL_SCHEMA = """
 CREATE TABLE IF NOT EXISTS label (
     item INTEGER PRIMARY KEY REFERENCES target(item), category TEXT NOT NULL,
     reviewer TEXT NOT NULL, note TEXT NOT NULL, reviewed_at TEXT NOT NULL, revision INTEGER NOT NULL
 );
 """
+SCHEMA = METADATA_SCHEMA + """
+CREATE TABLE IF NOT EXISTS target (
+    item INTEGER PRIMARY KEY, video_id TEXT NOT NULL, object_id INTEGER NOT NULL, evidence TEXT NOT NULL,
+    predicted_category TEXT NOT NULL, confidence REAL NOT NULL, confidence_band TEXT NOT NULL,
+    stratum_population INTEGER NOT NULL, stratum_sample INTEGER NOT NULL, UNIQUE(video_id, object_id)
+);
+""" + LABEL_SCHEMA
 
 
 def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-class Audit:
-    def __init__(self, directory, *, create=False):
+class BlindReviewStore:
+    database_name = "audit.sqlite3"
+    schema = SCHEMA
+    count_key = "audit_targets"
+    collection = "audit"
+
+    def __init__(self, directory, *, create=False, read_only=False):
         self.directory = directory
-        path = directory / "audit.sqlite3"
+        path = directory / self.database_name
+        if create and read_only:
+            raise ValueError("Cannot initialize a read-only review")
         if create:
             directory.mkdir(parents=True, exist_ok=True)
         elif not path.is_file():
-            raise ValueError("Run the audit prepare command first")
-        self.db = sqlite3.connect(path, timeout=30)
+            raise ValueError(f"Prepare the {self.collection} first")
+        address = path.resolve().as_uri() + "?mode=ro" if read_only else path
+        self.db = sqlite3.connect(address, uri=read_only, timeout=30)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
         if create:
-            self.db.executescript(SCHEMA)
+            self.db.executescript(self.schema)
 
     def close(self):
         self.db.close()
@@ -53,6 +63,63 @@ class Audit:
         row = self.db.execute("SELECT value FROM metadata WHERE key = ?", (key_name,)).fetchone()
         return json.loads(row["value"]) if row else None
 
+    def progress(self):
+        total, labeled = self.db.execute("""
+            SELECT count(*), count(l.item) FROM target t LEFT JOIN label l ON t.item = l.item
+        """).fetchone()
+        return {"total": total, "labeled": labeled, "sealed_at": self.metadata("sealed_at")}
+
+    def next_pending(self, after=0):
+        row = self.db.execute("""
+            SELECT t.item FROM target t LEFT JOIN label l ON l.item = t.item
+            WHERE l.item IS NULL ORDER BY t.item <= ?, t.item LIMIT 1
+        """, (after,)).fetchone()
+        return row["item"] if row else None
+
+    def review_item(self, item):
+        row = self.db.execute("""
+            SELECT t.item, t.evidence, l.category, l.note, coalesce(l.revision, 0) AS revision
+            FROM target t LEFT JOIN label l ON l.item = t.item WHERE t.item = ?
+        """, (item,)).fetchone()
+        if row is None:
+            raise KeyError("Unknown review target")
+        return row
+
+    def save_label(self, item, category, reviewer, note, revision):
+        if category not in LABELS or not reviewer.strip() or len(note) > 500:
+            raise ValueError("Provide a label and reviewer ID. Notes are limited to 500 characters.")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.metadata("sealed_at") is not None:
+                raise ValueError(f"The {self.collection} labels have been finalized")
+            row = self.review_item(item)
+            if row["revision"] != revision:
+                raise ValueError("This label was edited. Reload the target before saving.")
+            self.db.execute("""
+                INSERT INTO label VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(item) DO UPDATE SET category = excluded.category, reviewer = excluded.reviewer,
+                    note = excluded.note, reviewed_at = excluded.reviewed_at, revision = excluded.revision
+            """, (item, category, reviewer.strip(), note.strip(), now(), revision + 1))
+
+    def seal(self):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            progress = self.progress()
+            if not progress["total"] or progress["total"] != progress["labeled"]:
+                raise ValueError(f"Label every {self.collection} target before finalizing")
+            if progress["total"] != self.metadata("source")[self.count_key]:
+                raise ValueError(f"Finalization requires the complete frozen {self.collection}")
+            self.db.execute("INSERT OR IGNORE INTO metadata VALUES ('sealed_at', ?)", (json.dumps(now()),))
+
+    def dataset(self):
+        identity = self.metadata("dataset")
+        dataset = Dataset(*(Path(identity[name]) for name in ("train_dir", "metadata", "images", "masks")))
+        if dataset.identity != identity:
+            raise ValueError(f"Dataset paths or metadata differ from the frozen {self.collection}")
+        return dataset
+
+
+class Audit(BlindReviewStore):
     def initialize(self, receipt, identity, sample, evidence):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -74,54 +141,6 @@ class Audit:
                 ("source", json.dumps(receipt, sort_keys=True)), ("dataset", json.dumps(identity, sort_keys=True)),
             ))
 
-    def progress(self):
-        total, labeled = self.db.execute("""
-            SELECT count(*), count(l.item) FROM target t LEFT JOIN label l ON t.item = l.item
-        """).fetchone()
-        return {"total": total, "labeled": labeled, "sealed_at": self.metadata("sealed_at")}
-
-    def next_pending(self, after=0):
-        row = self.db.execute("""
-            SELECT t.item FROM target t LEFT JOIN label l ON l.item = t.item
-            WHERE l.item IS NULL ORDER BY t.item <= ?, t.item LIMIT 1
-        """, (after,)).fetchone()
-        return row["item"] if row else None
-
-    def review_item(self, item):
-        row = self.db.execute("""
-            SELECT t.item, t.evidence, l.category, l.note, coalesce(l.revision, 0) AS revision
-            FROM target t LEFT JOIN label l ON l.item = t.item WHERE t.item = ?
-        """, (item,)).fetchone()
-        if row is None:
-            raise KeyError("Unknown audit target")
-        return row
-
-    def save_label(self, item, category, reviewer, note, revision):
-        if category not in LABELS or not reviewer.strip() or len(note) > 500:
-            raise ValueError("Provide an audit label and reviewer ID. Notes are limited to 500 characters.")
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            if self.metadata("sealed_at") is not None:
-                raise ValueError("The audit labels have been finalized")
-            row = self.review_item(item)
-            if row["revision"] != revision:
-                raise ValueError("This label was edited. Reload the target before saving.")
-            self.db.execute("""
-                INSERT INTO label VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(item) DO UPDATE SET category = excluded.category, reviewer = excluded.reviewer,
-                    note = excluded.note, reviewed_at = excluded.reviewed_at, revision = excluded.revision
-            """, (item, category, reviewer.strip(), note.strip(), now(), revision + 1))
-
-    def seal(self):
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            progress = self.progress()
-            if not progress["total"] or progress["total"] != progress["labeled"]:
-                raise ValueError("Label every audit target before finalizing")
-            if progress["total"] != self.metadata("source")["audit_targets"]:
-                raise ValueError("Finalization requires the complete frozen audit sample")
-            self.db.execute("INSERT OR IGNORE INTO metadata VALUES ('sealed_at', ?)", (json.dumps(now()),))
-
     def finalized_rows(self):
         if self.metadata("sealed_at") is None:
             raise ValueError("Audit results are locked until all human labels are finalized")
@@ -131,14 +150,6 @@ class Audit:
                    l.reviewer, l.note, l.reviewed_at, l.revision
             FROM target t JOIN label l ON t.item = l.item ORDER BY t.item
         """)]
-
-    def dataset(self):
-        identity = self.metadata("dataset")
-        dataset = Dataset(*(Path(identity[name]) for name in ("train_dir", "metadata", "images", "masks")))
-        if dataset.identity != identity:
-            raise ValueError("Dataset paths or metadata differ from the frozen audit")
-        return dataset
-
 
 def classification_summary(rows, *, weighted=False):
     confusion = Counter()
@@ -167,7 +178,7 @@ def classification_summary(rows, *, weighted=False):
     return {name: float(value) if isinstance(value, Fraction) else value for name, value in result.items()}
 
 
-def evaluate(audit):
+def finalized_evaluation(audit):
     rows = audit.finalized_rows()
     groups = defaultdict(list)
     for row in rows:
@@ -207,6 +218,11 @@ def evaluate(audit):
             for (category, confidence_band), members in sorted(groups.items())
         ],
     }
+    return report, rows
+
+
+def evaluate(audit):
+    report, rows = finalized_evaluation(audit)
     write_csv(audit.directory / "audit_labels_and_predictions.csv", list(rows[0]), rows)
     write_json(audit.directory / "audit_evaluation.json", report)
     return report

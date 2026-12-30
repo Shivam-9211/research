@@ -13,7 +13,7 @@ TITLE = "MOSEv2 confident audit"
 HUMAN_LABELS = {"person": "Person", "non-person": "Non-person", "unresolvable": "Unresolvable"}
 
 
-def review_page(audit, item, reviewer, token):
+def review_page(audit, item, reviewer, token, *, title=TITLE, blocks=()):
     progress = audit.progress()
     row = audit.review_item(item)
     total = progress["total"]
@@ -25,11 +25,22 @@ def review_page(audit, item, reviewer, token):
     label = HUMAN_LABELS.get(row["category"], "Pending")
     model = ""
     controls = ""
+    block_nav = ""
+    if blocks:
+        block_nav = '<nav aria-label="Progress by block">' + " ".join(
+            f'<a href="/?item={b["resume"]}"'
+            f'{ " aria-current=true" if b["start"] <= item <= b["end"] else ""}>'
+            f'Block {b["block"]} · {b["labeled"]}/{b["total"]}</a>'
+            for b in blocks
+        ) + "</nav>"
     if sealed:
-        model_row = next(record for record in audit.finalized_rows() if record["item"] == item)
-        model = (f'<p>CLIP candidate: {HUMAN_LABELS[model_row["predicted_category"]]} '
-                 f'· {model_row["confidence"]:.3f} confidence</p>')
-        controls = '<p>Labels finalized. <a href="/results">View audited classification results</a></p>'
+        if blocks:
+            controls = '<p>Labels finalized. <a href="/results">View batch completion</a></p>'
+        else:
+            model_row = next(record for record in audit.finalized_rows() if record["item"] == item)
+            model = (f'<p>CLIP candidate: {HUMAN_LABELS[model_row["predicted_category"]]} '
+                     f'· {model_row["confidence"]:.3f} confidence</p>')
+            controls = '<p>Labels finalized. <a href="/results">View audited classification results</a></p>'
     else:
         controls = f"""
         <form method="post" action="/label">
@@ -42,11 +53,13 @@ def review_page(audit, item, reviewer, token):
           <button name="label" value="unresolvable">Unresolvable</button>
         </form>"""
         if labeled == total:
+            detail = "Finalizing locks and exports the batch labels." if blocks else "Finalizing locks them and reveals model outputs."
+            button = "Finalize batch labels" if blocks else "Finalize and reveal results"
             controls += f"""
             <form method="post" action="/finalize">
               <input type="hidden" name="token" value="{token}">
-              <p>All labels are saved. Finalizing locks them and reveals model outputs.</p>
-              <button name="confirm" value="yes">Finalize and reveal results</button>
+              <p>All labels are saved. {detail}</p>
+              <button name="confirm" value="yes">{button}</button>
             </form>"""
     pictures = "".join(
         f'<figure><img src="/view?item={item}&amp;view={index}" width="720" height="320" '
@@ -55,9 +68,10 @@ def review_page(audit, item, reviewer, token):
         for index, view in enumerate(track.views)
     )
     return document(f"""
-    <h1>{TITLE}</h1>
+    <h1>{escape(title)}</h1>
     <p>{labeled} of {total} labels saved · Reviewer {escape(reviewer)}</p>
     <progress max="{total}" value="{labeled}" aria-label="Labels saved"></progress>
+    {block_nav}
     <nav aria-label="Target navigation">
       {previous}<span>Target {item} of {total}</span>{next_item}<a href="/">Resume pending</a>
     </nav>
@@ -67,7 +81,7 @@ def review_page(audit, item, reviewer, token):
       {model}{controls}
     </section>
     <div class="grid">{pictures or "<p>No visible mask evidence for this target.</p>"}</div>
-    """, TITLE)
+    """, title)
 
 
 def results_page(report):
@@ -102,7 +116,7 @@ def results_page(report):
     """, TITLE)
 
 
-def audit_server(dataset, audit, reviewer, port):
+def blind_server(dataset, audit, reviewer, port, render_review, render_results):
     token = secrets.token_urlsafe(32)
 
     class Handler(LoopbackReviewHandler):
@@ -123,7 +137,7 @@ def audit_server(dataset, audit, reviewer, port):
             try:
                 if route.path == "/":
                     item = int(query["item"][0]) if "item" in query else audit.next_pending() or 1
-                    self.html(review_page(audit, item, reviewer, token))
+                    self.html(render_review(audit, item, reviewer, token))
                 elif route.path == "/view":
                     view_index = int(query["view"][0])
                     if view_index < 0:
@@ -134,7 +148,7 @@ def audit_server(dataset, audit, reviewer, port):
                     if audit.metadata("sealed_at") is None:
                         self.send_error(403, "Results unlock after all human labels are finalized")
                         return
-                    self.html(results_page(evaluate(audit)))
+                    self.html(render_results(audit))
                 else:
                     self.send_error(404)
             except (IndexError, KeyError):
@@ -167,3 +181,7 @@ def audit_server(dataset, audit, reviewer, port):
                 self.send_error(400, str(error))
 
     return HTTPServer(("127.0.0.1", port), Handler)
+
+
+def audit_server(dataset, audit, reviewer, port):
+    return blind_server(dataset, audit, reviewer, port, review_page, lambda store: results_page(evaluate(store)))
