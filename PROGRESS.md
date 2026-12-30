@@ -1,5 +1,14 @@
 # Project Progress
 
+## Sealed uncertainty batch and verified person-track inventory
+
+- Verified all 100 blind batch labels against the sealed checkpoint and exported SHA-256. Frozen CLIP comparison found 9 TP, 35 TN, 33 FP, 12 FN and 11 unresolvable targets. The review recovered 12 missed person labels in 12 videos. Inspected two representative views of each of the 45 errors and 11 unresolvable cases.
+- Combined the 179 corrected development, 120 confident audit, and 100 uncertainty labels in a separate 7,594-object manifest. It includes 98 confirmed persons, 285 confirmed non-persons, 16 unresolvable objects, 3,324 unverified high-confidence candidates and 3,871 unreviewed uncertain candidates. All 20 independent holdout videos are excluded.
+- Read the indexed masks for 98 confirmed person tracks in 94 videos. Measured 6,906 visible track-frame observations, 188 internal visibility gaps and 21 partial area dips. Only three videos contain co-visible confirmed people. These are mask-based proxies and category labels. Human confirmation of occlusion events and screening for whole-person extent are pending.
+- The verified subset supports initial pretrained smoke and integration experiments on screened clips. A robust multi-person or occlusion-recovery evaluation still needs wider sequence coverage and verified occlusion labels. No tracking experiment or training was started. Fifteen relevant tests passed.
+
+See [sealed batch findings, track inventory and review strategy](docs/mosev2-development/VERIFIED_PERSON_SCOPE.md).
+
 ## Finalized confident audit and first uncertainty batch, 30 December 2026
 
 - Verified the sealed 120-target audit against the original sample, full-run predictions, human label provenance and existing exports. Counts were 119 resolved, one unresolvable, 57 TP, 60 TN, two FP and zero FN. Agreement was 98.32% observed and 99.50% weighted to the 3,444-target confident population.
@@ -11,7 +20,7 @@ See [finalized audit findings](docs/mosev2-development/CONFIDENT_AUDIT_RESULTS.m
 ## Blind quality audit, 30 December 2026
 
 - Verified the seven published full-run artifact hashes, the report hash at `2224a30`, and checkpoint coverage of 3,666 videos and 7,631 targets. The frozen 0.51 and 0.85 cutoffs, 179 corrected development labels, and 37 sealed holdout labels matched the stored records.
-- Initialized the original 120-target confident sample from 115 videos in a separate SQLite audit store. The review order is randomized and kept across sessions. Reviewers can examine the stored views, resume, and correct labels until finalization. The current audit has 0 of 120 human labels.
+- Initialized the original 120-target confident sample from 115 videos in a separate SQLite audit store. The review order is randomized and kept across sessions. Reviewers can examine the stored views, resume, and correct labels until finalization. At setup the audit had 0 of 120 human labels.
 - Prepared a ranked plan for 3,971 uncertain targets in 2,336 videos. It covers 1,345 predicted people and 2,626 predicted non-people. The first batch contains 50 from each category.
 - Finalization reveals the model outputs and enables agreement, error, and population-weighted reports. Ten focused tests passed during setup. A read-only Chrome check displayed four real overlay/crop views. The completed human audit is recorded above.
 

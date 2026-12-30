@@ -80,3 +80,5 @@ $py = ".\.venv-mosev2\Scripts\python.exe"
 ```
 
 Run `export` after finalizing. Ranks 101 onward remain in the existing plan for later review.
+
+Batch 1 is now sealed. Use the separate read-only analysis command to verify the existing export, compare it with the frozen predictions and regenerate the holdout-free track inventory. [Verified results and commands](mosev2-development/VERIFIED_PERSON_SCOPE.md)
