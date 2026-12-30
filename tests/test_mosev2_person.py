@@ -176,6 +176,128 @@ def test_pilot_resume_blind_holdout_evaluation_and_manifests(pilot, monkeypatch,
     assert not list(output.rglob("*.png"))
 
 
+def test_calibrated_run_resumes_cached_development_and_scores_holdout_separately(pilot, monkeypatch, capsys):
+    args, _, output = pilot
+    offline_args = ["--output", str(output), "--run", "calibrated"]
+    plan = json.loads((output / "pilot_split.json").read_text(encoding="utf-8"))
+    first, second = plan["development"][:2]
+    holdout = plan["holdout"][0]
+
+    class Scorer:
+        calls = 0
+
+        def __init__(self, *args):
+            pass
+
+        def score(self, crops):
+            Scorer.calls += 1
+            return [0.505 for _ in crops]
+
+    monkeypatch.setattr(mosev2_person, "ClipScorer", Scorer)
+    assert mosev2_person.main(args + ["classify", "development"]) == 0
+    with closing(Study(output)) as study:
+        assert study.run_config("baseline")["person_threshold"] == 0.50
+        legacy = study.run_config("baseline")
+        del legacy["person_threshold"]
+        with study.db:
+            study.db.execute("UPDATE run SET config = ? WHERE name = 'baseline'", (json.dumps(legacy),))
+        study.review(first, 3, "non-person", "synthetic-fixture", "preserve this label")
+        study.export("baseline")
+        manual = [tuple(row) for row in study.db.execute("SELECT * FROM manual")]
+        original_predictions = [tuple(row) for row in study.db.execute(
+            "SELECT * FROM prediction WHERE run = 'baseline' ORDER BY video_id, object_id"
+        )]
+    baseline = digest_tree(output / "baseline")
+    assert mosev2_person.main(args + ["classify", "development", "--person-threshold", "0.50"]) == 0
+    assert Scorer.calls == 160
+    assert digest_tree(output / "baseline") == baseline
+
+    visited = []
+    original_scores = Study.development_scores
+    original_save = Study.save_predictions
+    interrupted = False
+
+    def track_scores(study, run, video):
+        assert run == "baseline" and video in plan["development"]
+        visited.append(video)
+        return original_scores(study, run, video)
+
+    def interrupt_save(study, run, video, predictions):
+        nonlocal interrupted
+        if video == second and not interrupted:
+            interrupted = True
+            raise KeyboardInterrupt
+        original_save(study, run, video, predictions)
+
+    def unexpected_inference(*args):
+        pytest.fail("Cached development classification opened source inputs or loaded CLIP")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mosev2_person, "inputs", unexpected_inference)
+        patch.setattr(mosev2_person, "ClipScorer", unexpected_inference)
+        patch.setattr(Study, "development_scores", track_scores)
+        patch.setattr(Study, "save_predictions", interrupt_save)
+        assert mosev2_person.main(offline_args + [
+            "classify", "development", "--reuse-scores-from", "baseline",
+            "--person-threshold", "0.51", "--confidence-threshold", "0.85",
+        ]) == 130
+        with closing(Study(output)) as study:
+            assert study.completed("calibrated", first)
+            assert not study.completed("calibrated", second)
+            assert study.run_config("calibrated") == {
+                **legacy, "person_threshold": 0.51, "confidence_threshold": 0.85,
+                "development_score_source": "baseline",
+            }
+        assert mosev2_person.main(offline_args + ["classify", "development"]) == 0
+        assert visited == [first, second, *plan["development"][1:]]
+        assert mosev2_person.main(offline_args + ["classify", "development"]) == 0
+        assert len(visited) == 81
+        assert mosev2_person.main(offline_args + ["classify", "development", "--person-threshold", "0.52"]) == 1
+
+    with closing(Study(output)) as study:
+        assert study.run_config("baseline") == legacy
+        assert [tuple(row) for row in study.db.execute(
+            "SELECT * FROM prediction WHERE run = 'baseline' ORDER BY video_id, object_id"
+        )] == original_predictions
+        assert [tuple(row) for row in study.db.execute("SELECT * FROM manual")] == manual
+        assert original_scores(study, "calibrated", holdout) == {}
+        assert study.setting("holdout_run") is None
+        assert not list(study.rows("calibrated", "holdout", predictions_only=True))
+    assert Scorer.calls == 160
+    assert digest_tree(output / "baseline") == baseline
+    manifest = json.loads((output / "calibrated" / "manifest.json").read_bytes())
+    assert {row["split"] for row in manifest["objects"]} == {"development"}
+    assert {row["predicted_category"] for row in manifest["objects"]} == {"non-person", None}
+    assert next(row for row in manifest["objects"] if row["object_id"] == 3)["confidence"] == 0.495
+
+    calibrated_args = args + ["--run", "calibrated"]
+    assert mosev2_person.main(calibrated_args + ["classify", "holdout"]) == 1
+    assert "run seal-holdout first" in capsys.readouterr().err
+    assert Scorer.calls == 160
+    with pytest.raises(SystemExit) as error:
+        mosev2_person.main(calibrated_args + ["classify", "holdout", "--reuse-scores-from", "baseline"])
+    assert error.value.code == 2
+    with closing(Study(output)) as study:
+        for row in study.rows(None, "holdout"):
+            study.review(row["video_id"], row["object_id"], "non-person", "synthetic-fixture", "")
+    assert mosev2_person.main(args + ["seal-holdout"]) == 0
+    monkeypatch.setattr(Study, "development_scores", unexpected_inference)
+    assert mosev2_person.main(calibrated_args + ["classify", "holdout"]) == 0
+    assert Scorer.calls == 200
+    assert mosev2_person.main(offline_args + ["evaluate", "holdout"]) == 0
+    evaluation = json.loads((output / "calibrated" / "evaluation_holdout.json").read_bytes())
+    assert (evaluation["true_negative"], evaluation["false_positive"]) == (40, 0)
+    assert evaluation["config"]["person_threshold"] == 0.51
+    assert evaluation["config"]["confidence_threshold"] == 0.85
+    with closing(Study(output)) as study:
+        assert study.completed("calibrated", holdout)
+        assert original_scores(study, "calibrated", holdout) == {}
+    assert mosev2_person.main(args + ["classify", "holdout"]) == 1
+    assert mosev2_person.main(calibrated_args + ["classify", "holdout"]) == 0
+    assert Scorer.calls == 200
+    assert digest_tree(output / "baseline") == baseline
+
+
 def test_review_http_shows_blind_evidence_and_saves_label(pilot):
     args, _, output = pilot
     process = subprocess.Popen(

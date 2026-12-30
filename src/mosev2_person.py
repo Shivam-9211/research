@@ -9,7 +9,10 @@ import sys
 from contextlib import closing
 from pathlib import Path, PureWindowsPath
 
-from .mosev2_clip import MODEL, OTHER_PROMPTS, PERSON_PROMPTS, WEIGHTS, WEIGHTS_REVISION, ClipScorer, summarize
+from .mosev2_clip import (
+    DEFAULT_PERSON_THRESHOLD, MODEL, OTHER_PROMPTS, PERSON_PROMPTS, WEIGHTS, WEIGHTS_REVISION,
+    ClipScorer, summarize,
+)
 from .mosev2_data import CROPS_PER_TRACK, Dataset, masked_crop
 from .mosev2_study import Study
 
@@ -45,37 +48,75 @@ def inputs(args):
     return dataset, output
 
 
-def classify(study, dataset, args):
-    threshold = args.confidence_threshold
-    if threshold is None:
-        try:
-            threshold = study.run_config(args.run)["confidence_threshold"]
-        except ValueError:
-            threshold = 0.80
-    config = {
+def checkpoint_dataset(study, args):
+    dataset, _ = inputs(args)
+    if study.setting("dataset") != dataset.identity:
+        raise ValueError("Source paths or training metadata changed since prepare")
+    return dataset
+
+
+def classify(study, args):
+    saved = study.run_config(args.run, required=False) or {}
+    person_threshold = args.person_threshold
+    if person_threshold is None:
+        person_threshold = saved.get("person_threshold", DEFAULT_PERSON_THRESHOLD)
+    confidence_threshold = args.confidence_threshold
+    if confidence_threshold is None:
+        confidence_threshold = saved.get("confidence_threshold", 0.80)
+    scoring = {
         "protocol_version": 1, "model": MODEL, "pretrained": WEIGHTS,
         "weights_revision": WEIGHTS_REVISION, "device": "cpu",
-        "crops_per_track": CROPS_PER_TRACK, "confidence_threshold": threshold,
+        "crops_per_track": CROPS_PER_TRACK,
         "person_prompts": list(PERSON_PROMPTS), "non_person_prompts": list(OTHER_PROMPTS),
     }
-    study.authorize_run(args.run, args.scope, config)
+    config = {**scoring, "person_threshold": person_threshold, "confidence_threshold": confidence_threshold}
+    source_run = args.reuse_scores_from
+    if source_run is None:
+        source_run = saved.get("development_score_source")
+    if source_run is not None:
+        config["development_score_source"] = source_run
+    reuse = args.scope == "development" and source_run is not None
+    dataset = None
+    if reuse:
+        if source_run == args.run:
+            raise ValueError("Use a separate --run to reuse development scores")
+        source = study.run_config(source_run)
+        if any(source.get(key) != value for key, value in scoring.items()):
+            raise ValueError(f"Incompatible score settings in source run {source_run!r}")
+        study.require_complete(source_run, "development")
+    else:
+        dataset = checkpoint_dataset(study, args)
     if args.scope != "full":
         study.require_scanned(args.scope)
+    study.authorize_run(args.run, args.scope, config)
     scorer = None
     videos = study.video_ids(args.scope)
     pending = [video_id for video_id in videos if not study.completed(args.run, video_id)]
     print(f"{args.scope}: {len(videos) - len(pending)}/{len(videos)} videos already scored", flush=True)
+    if reuse and pending:
+        print(f"Reusing saved development frame scores from {source_run!r}", flush=True)
     for index, video_id in enumerate(pending, len(videos) - len(pending) + 1):
-        study.ensure_scanned(dataset, video_id)
+        if not reuse:
+            study.ensure_scanned(dataset, video_id)
+        tracks = study.tracks(video_id)
+        if reuse:
+            cached = study.development_scores(source_run, video_id)
+            if cached.keys() != {track.object_id for track in tracks}:
+                raise ValueError(f"Incomplete development frame scores in run {source_run!r} for {video_id}")
         predictions = []
-        for track in study.tracks(video_id):
-            scores = []
-            if track.views:
+        for track in tracks:
+            if reuse:
+                scores = cached[track.object_id]
+            elif track.views:
                 if scorer is None:
                     scorer = ClipScorer(study.directory / "weights", args.threads)
                 crops = [masked_crop(*dataset.load_view(view, track.object_id)) for view in track.views]
                 scores = scorer.score(crops)
-            predictions.append((track.object_id, summarize(scores, track.views, threshold)))
+            else:
+                scores = []
+            predictions.append((track.object_id, summarize(
+                scores, track.views, confidence_threshold, person_threshold=person_threshold,
+            )))
         study.save_predictions(args.run, video_id, predictions)
         print(f"{args.scope}: {index}/{len(videos)} {video_id}, {len(predictions)} objects", flush=True)
     study.export(args.run)
@@ -96,7 +137,10 @@ def cli():
     classify_parser = commands.add_parser("classify", help="Score candidates on CPU and export manifests")
     classify_parser.add_argument("scope", choices=("development", "holdout", "full"))
     classify_parser.add_argument("--threads", type=int, default=4)
-    classify_parser.add_argument("--confidence-threshold", type=float)
+    classify_parser.add_argument("--person-threshold", type=float, help="Mean person-score cutoff (new run default 0.50)")
+    classify_parser.add_argument("--confidence-threshold", type=float, help="Review cutoff (new run default 0.80)")
+    classify_parser.add_argument("--reuse-scores-from", metavar="RUN",
+                                 help="Reuse a completed run's frame scores for development only")
     review = commands.add_parser("review", help="Serve a local browser review queue")
     review.add_argument("scope", choices=("development", "holdout", "full"))
     review.add_argument("--reviewer", required=True, help="Reviewer name or stable ID")
@@ -117,16 +161,18 @@ def main(argv=None):
     if args.command == "classify":
         if args.threads < 1:
             parser.error("--threads must be positive")
+        if args.person_threshold is not None and not 0 <= args.person_threshold <= 1:
+            parser.error("--person-threshold must be in [0, 1]")
         if args.confidence_threshold is not None and not 0.5 <= args.confidence_threshold <= 1:
             parser.error("--confidence-threshold must be in [0.5, 1]")
+        if args.reuse_scores_from is not None and args.scope != "development":
+            parser.error("--reuse-scores-from is only available for development")
     if args.command == "review" and (not args.reviewer.strip() or not 0 <= args.port <= 65535):
         parser.error("review needs a nonempty --reviewer and a valid --port")
     try:
-        dataset = None
         output = args.output.resolve()
-        if args.command in {"prepare", "classify", "review"}:
-            dataset, output = inputs(args)
         if args.command == "prepare":
+            dataset, output = inputs(args)
             output.mkdir(parents=True, exist_ok=True)
         elif not (output / "checkpoints.sqlite3").is_file():
             raise ValueError("Run prepare first using this --output directory")
@@ -142,13 +188,12 @@ def main(argv=None):
                 print(f"pilot evidence: {len(pilot) - newly_scanned} checkpointed, "
                       f"{newly_scanned} newly scanned", flush=True)
             else:
-                if dataset is not None and study.setting("dataset") != dataset.identity:
-                    raise ValueError("Source paths or training metadata changed since prepare")
                 if args.command == "classify":
-                    classify(study, dataset, args)
+                    classify(study, args)
                 elif args.command == "review":
                     from .mosev2_review import review_server
 
+                    dataset = checkpoint_dataset(study, args)
                     with review_server(dataset, study, args.scope, args.run, args.reviewer, args.port) as server:
                         print(f"Open http://127.0.0.1:{server.server_port}/ for {args.scope} review", flush=True)
                         server.serve_forever()

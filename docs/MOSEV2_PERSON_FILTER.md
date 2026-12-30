@@ -125,33 +125,63 @@ Uncertain predictions overlap the two candidate categories. Abstentions have no 
 
 `prepare` freezes 80 development videos and 20 holdout videos using seed `20261222`. It scans their indexed masks and chooses up to four visible views per instance. The CLI prints the loopback address for browser review. Use **Uncertain** for triage and **All targets** to audit confident predictions too. Review the highlighted track across views, then save **Person**, **Non-person**, or **Unresolvable** with an optional note. Label living humans, including partially visible people, as person. Use non-person for inanimate depictions such as statues, mannequins and dolls. Use unresolvable when the mask and frames give insufficient evidence. Press Ctrl+C to stop the local review server.
 
-Development metrics describe the reviewed subset. If review concentrates on uncertain objects, include confidently classified examples in the development audit before using those results for model selection. A development variant can use a new run name and confidence cutoff, for example `--run cutoff85 classify development --confidence-threshold 0.85`. Manual labels are shared across development variants.
+Development metrics describe the reviewed subset. If review concentrates on uncertain objects, include confidently classified examples in the development audit before using those results for model selection. Manual labels are shared across development variants.
 
-## Evaluate the independent holdout
+## Register the calibrated development run
+
+Run from the repository root after the baseline development checkpoints are complete.
 
 ```powershell
-& $py -m src.mosev2_person review holdout --reviewer "your-name"
-& $py -m src.mosev2_person seal-holdout
-& $py -m src.mosev2_person classify holdout
-& $py -m src.mosev2_person evaluate holdout
-& $py -m src.mosev2_person export
+$py = ".\.venv-mosev2\Scripts\python.exe"
+& $py -m src.mosev2_person --run calibrated classify development --reuse-scores-from baseline --person-threshold 0.51 --confidence-threshold 0.85
+if ($LASTEXITCODE -ne 0) { throw 'Calibrated development classification stopped' }
+& $py -m src.mosev2_person --run calibrated evaluate development
 ```
 
-Decide prompts, thresholds and run name using development results. During holdout review, the tool shows image evidence and each saved human label. CLIP candidates and confidence are hidden. Review every annotated target in the selected holdout videos, including cases that require the unresolvable label. Sealing saves the target labels and reviewer provenance in a separate CSV and prevents further holdout label edits. The first holdout classification locks the selected development run. Use a fresh video-level holdout if the holdout outcomes inform another round of model selection.
+The first command stores new per-target decisions from the baseline frame scores and checkpointed views. It uses the existing development scores only, with zero CLIP loads. The verified counts are 17 true positives, 146 true negatives, nine false positives, three false negatives, and 96 targets with review flags. The evaluator also records 175 resolved and four unresolvable labels.
 
-The evaluation includes false positives, false negatives, abstentions, unreviewed and unresolvable counts, and the affected target IDs. Accuracy uses resolved targets with predictions. Person recall counts person abstentions as misses. Read the error report before explicitly running `classify full` for the remaining videos. The module requires a completed holdout evaluation for that run before it will process them.
+The configuration and source run are saved as part of the new run. After an interruption, `& $py -m src.mosev2_person --run calibrated classify development` restores those settings and resumes pending videos. New runs default to a 0.50 person cutoff and 0.80 review cutoff. Existing baseline checkpoints without a person cutoff use 0.50. To change a saved configuration, create a separate run.
+
+## Blind holdout review and sealing
+
+Use the calibrated run for the future independent evaluation. Start blind holdout review from the repository root when ready to collect human labels.
+
+```powershell
+$py = ".\.venv-mosev2\Scripts\python.exe"
+& $py -m src.mosev2_person --run calibrated review holdout --reviewer "your-stable-reviewer-id" --port 8765
+```
+
+Open the printed loopback address and review all 37 annotated targets in the 20 holdout videos. The holdout page shows image evidence and saved human labels. CLIP categories and scores are hidden. Save **Person**, **Non-person**, or **Unresolvable** for every target. Once review is complete, stop the server with Ctrl+C and seal the labels.
+
+```powershell
+& $py -m src.mosev2_person seal-holdout
+```
+
+Sealing requires a human label for each target and at least one resolved label. It writes `results/mosev2_person/holdout_targets.csv` with label provenance and freezes the holdout labels.
+
+## Calibrated holdout evaluation after authorization
+
+After blind labeling, sealing and authorization to score the holdout, run the following in the same PowerShell session. Classification uses the stored 0.51 and 0.85 cutoffs, and computes fresh scores from the holdout frames. The first holdout scoring invocation locks the selected run.
+
+```powershell
+& $py -m src.mosev2_person --run calibrated classify holdout
+if ($LASTEXITCODE -ne 0) { throw 'Calibrated holdout classification stopped' }
+& $py -m src.mosev2_person --run calibrated evaluate holdout
+```
+
+The report is `results/mosev2_person/calibrated/evaluation_holdout.json`. It includes false positives, false negatives, abstentions, label coverage and affected target IDs. Accuracy uses resolved targets with predictions. Person recall counts person abstentions as misses. Use a fresh video-level holdout if these results inform another round of model selection.
 
 ## Scoring and outputs
 
-OpenAI CLIP ViT-B/32 compares masked crops with person prompts and a bank of visual non-person alternatives. Temporal bins favor views with larger visible masks. The filter averages the per-frame person scores and predicts person at 0.50 or above. The predicted category's score becomes its confidence. Review flags cover confidence below 0.80 by default, disagreement across frames, a single visible view, fewer than 256 target pixels in every sampled view, and tracks with no visible evidence. Interpret confidence as a model score. The pilot measures how it relates to error.
+OpenAI CLIP ViT-B/32 compares masked crops with person prompts and a bank of visual non-person alternatives. Temporal bins favor views with larger visible masks. The filter predicts person when the mean per-frame person score reaches `--person-threshold`. Predicted-class confidence equals that mean for a person candidate and one minus that mean for a non-person candidate. Review flags cover confidence below `--confidence-threshold`, frame scores that disagree at the active person cutoff, a single visible view, fewer than 256 target pixels in every sampled view, and tracks with no visible evidence. Interpret confidence as a model score.
 
 | Output | Contents |
 | --- | --- |
 | `checkpoints.sqlite3` | Source metadata fingerprint and paths, split membership, sampled frame references, scoring and reviewed labels. Completed videos and saved labels survive interruption. |
 | `pilot_split.json` | Frozen video IDs and pilot seed. |
 | `holdout_targets.csv` | Sealed human labels and reviewer provenance. |
-| `baseline/manifest.csv` and `baseline/manifest.json` | Track keys, predicted category, confidence, verification status, separate verified category, review flags and sampled frame filenames. |
-| `baseline/evaluation_development.json` and `baseline/evaluation_holdout.json` | Counts, metrics, classification errors and abstentions by target. |
+| `<run>/manifest.csv` and `<run>/manifest.json` | Track keys, predicted category, confidence, verification status, separate verified category, review flags and sampled frame filenames. |
+| `<run>/evaluation_development.json` and `<run>/evaluation_holdout.json` | Counts, metrics, classification errors and abstentions by target. |
 | `weights/` | Locally cached pretrained weights. |
 
 Re-run a command with the same input, output and run name to resume. The active video may be rescanned or scored again after an interruption. Sealing, evaluation and export can run from the checkpoint directory while the source frames are offline. Run `export` after new manual labels to refresh the manifests. For a human-confirmed person subset, select rows with `verification_status=verified` and `verified_category=person`. Exclude `split=holdout` from any subsequent training that uses this holdout for evaluation. This workflow covers the annotated targets in MOSEv2. Some scenes contain additional people outside those tracks.

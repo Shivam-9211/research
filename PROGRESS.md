@@ -1,5 +1,13 @@
 # Project Progress
 
+## Calibrated production run, 30 December 2026
+
+- Added `--person-threshold` and development-only reuse of saved frame scores. Both cutoffs and the development score source persist per run. Older baseline checkpoints retain their original storage and use a 0.50 person cutoff.
+- Registered `calibrated` with cutoffs 0.51 and 0.85. Reused the saved frame scores for 179 targets across 80 development videos. The production evaluator reproduced 17 TP, 146 TN, nine FP, three FN, and 96 review flags. Baseline artifacts and human labels matched their original state after registration.
+- Reopened the completed run and verified 80 checkpoint skips and stable output digests. Synthetic tests cover interrupted registration, persisted thresholds, and the blind holdout and score-source gates. The real holdout remains unscored.
+
+See [production results](MOSEV2_PILOT_RESULTS.md#production-calibrated-run) and [holdout operating steps](docs/MOSEV2_PERSON_FILTER.md#blind-holdout-review-and-sealing).
+
 ## Corrected development review and threshold analysis, 30 December 2026
 
 - The human reviewer replaced an initial pass that contained annotation errors with a complete re-review. The frozen local snapshot contains 179 corrected labels with provenance. The read-only audit verified 175 resolved targets, four unresolvable targets and the original baseline counts of 17 TP, 143 TN, 12 FP and three FN. The checkpoint and baseline artifacts matched their input digests.

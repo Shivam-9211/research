@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from .mosev2_clip import CATEGORIES
+from .mosev2_clip import CATEGORIES, DEFAULT_PERSON_THRESHOLD
 from .mosev2_data import Track
 
 PILOT_VIDEOS = 100
@@ -138,18 +138,22 @@ class Study:
             "SELECT payload FROM evidence WHERE video_id = ? ORDER BY object_id", (video_id,),
         )]
 
-    def run_config(self, run):
+    def run_config(self, run, *, required=True):
         row = self.db.execute("SELECT config FROM run WHERE name = ?", (run,)).fetchone()
-        if not row:
+        if row:
+            return json.loads(row[0])
+        if required:
             raise ValueError(f"No predictions configured for run {run!r}")
-        return json.loads(row[0])
+        return None
 
     def authorize_run(self, run, scope, config):
         with self.db:
             self.db.execute(
                 "INSERT OR IGNORE INTO run VALUES (?, ?)", (run, json.dumps(config, sort_keys=True)),
             )
-            if self.run_config(run) != config:
+            # Original checkpoints omit the person cutoff. Keep their stored configuration intact.
+            legacy_defaults = {"person_threshold": DEFAULT_PERSON_THRESHOLD}
+            if {**legacy_defaults, **self.run_config(run)} != {**legacy_defaults, **config}:
                 raise ValueError("Run settings changed. Use a new --run name for a development variant.")
             if scope == "holdout":
                 self.require_complete(run, "development")
@@ -163,6 +167,20 @@ class Study:
         return self.db.execute(
             "SELECT 1 FROM completed WHERE run = ? AND video_id = ?", (run, video_id),
         ).fetchone() is not None
+
+    def development_scores(self, run, video_id):
+        rows = self.db.execute("""
+            SELECT p.object_id, p.payload
+            FROM prediction p JOIN video v ON v.id = p.video_id
+            WHERE p.run = ? AND p.video_id = ? AND v.scope = 'development'
+        """, (run, video_id))
+        scores = {}
+        for row in rows:
+            prediction = json.loads(row["payload"])
+            if not isinstance(prediction, dict) or not isinstance(prediction.get("frame_scores"), list):
+                raise ValueError(f"Missing saved frame scores in run {run!r} for {video_id}/{row['object_id']}")
+            scores[row["object_id"]] = prediction["frame_scores"]
+        return scores
 
     def save_predictions(self, run, video_id, predictions):
         with self.db:

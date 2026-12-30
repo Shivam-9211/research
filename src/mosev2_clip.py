@@ -21,6 +21,7 @@ OTHER_PROMPTS = (
     "a photo of a statue or sculpture",
 )
 CATEGORIES = ("person", "non-person")
+DEFAULT_PERSON_THRESHOLD = 0.50
 
 
 class ClipScorer:
@@ -57,7 +58,7 @@ class ClipScorer:
             return ((person - other) * logit_scale).sigmoid().tolist()
 
 
-def summarize(scores, views, threshold, *, person_threshold=0.5):
+def summarize(scores, views, threshold, *, person_threshold=DEFAULT_PERSON_THRESHOLD):
     if len(scores) != len(views) or any(not math.isfinite(s) or not 0 <= s <= 1 for s in scores):
         raise ValueError("CLIP returned invalid per-frame scores")
     if not scores:

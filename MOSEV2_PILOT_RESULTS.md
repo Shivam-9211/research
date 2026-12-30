@@ -2,6 +2,14 @@
 
 Windows verification on 29 December 2026, branch `research/mosev2-person-filter`. The checkout started at `b810d3565af0d80e0c44eaa0c5a967d7a5bbddd3`.
 
+## Production calibrated run
+
+The Windows checkpoint now contains a separate `calibrated` run with person cutoff 0.51, review confidence cutoff 0.85, and `baseline` as the development score source. Registration reused scores for all 80 development videos and 179 targets with zero dataset reads or CLIP inference. The production evaluation reproduced 17 TP, 146 TN, nine FP, three FN, zero abstentions, and 96 targets with review reasons. All 12 classification errors had review reasons. The 96 describes the flags before human review, and the current labels already cover all 179 targets.
+
+A production rerun with the configuration flags omitted restored the saved configuration and skipped all 80 completed videos. It read zero cached scores and reproduced the same output digests. The baseline files and checkpoint rows, manual labels and corrected-label snapshot matched before and after registration. The calibrated run has zero holdout predictions and the holdout remains available for independent blind review.
+
+Local output files are `results/mosev2_person/calibrated/manifest.csv`, `manifest.json`, and `evaluation_development.json`. The verification log is `results/mosev2_person/development_thresholds/production_calibrated.log`. The operating guide contains the commands for [blind review and sealing](docs/MOSEV2_PERSON_FILTER.md#blind-holdout-review-and-sealing) and [later holdout evaluation](docs/MOSEV2_PERSON_FILTER.md#calibrated-holdout-evaluation-after-authorization).
+
 ## Corrected development evaluation, 30 December 2026
 
 The reviewer identified human annotation errors in the initial pass and replaced it with a complete re-review of all 179 development targets. The read-only checkpoint audit verified 175 resolved labels, including 20 person and 155 non-person, and four unresolvable labels. The recomputed baseline matched the saved development evaluation and its 15 error IDs. The review table stores one current label and provenance record per target.
