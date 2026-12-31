@@ -302,22 +302,15 @@ def _inspect_sam3_package() -> tuple[bool, str | None, bool]:
     except Exception:
         return False, None, False
 
-    revision: str | None = None
     mod_ver = getattr(sam3_mod, "__version__", None)
-    if mod_ver:
-        revision = str(mod_ver)
-    else:
-        try:
-            dist = importlib.metadata.distribution("sam3")
-            direct_url = dist.read_text("direct_url.json")
-            if direct_url:
-                info = json.loads(direct_url)
-                vcs = info.get("vcs_info") or {}
-                revision = vcs.get("commit_id") or dist.version
-            else:
-                revision = dist.version
-        except Exception:
-            revision = None
+    revision = str(mod_ver) if mod_ver else None
+    try:
+        dist = importlib.metadata.distribution("sam3")
+        direct_url = dist.read_text("direct_url.json")
+        vcs = (json.loads(direct_url).get("vcs_info") or {}) if direct_url else {}
+        revision = vcs.get("commit_id") or revision or dist.version
+    except (importlib.metadata.PackageNotFoundError, OSError, ValueError, TypeError, AttributeError):
+        pass
 
     try:
         builder_mod = importlib.import_module("sam3.model_builder")

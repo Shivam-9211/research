@@ -69,9 +69,8 @@ class TrackingReview(BlindReviewStore):
             LEFT JOIN label l ON t.item = l.item ORDER BY t.item
         """))
 
-    def export(self):
-        sealed = self.metadata("sealed_at")
-        if sealed is None:
+    def finalized_rows(self):
+        if self.metadata("sealed_at") is None:
             raise ValueError("Finalize all labels in this review before exporting")
         rows = [dict(row) for row in self.db.execute("""
             SELECT t.item, t.video_id, t.object_id, t.evidence, l.category AS human_label,
@@ -85,9 +84,13 @@ class TrackingReview(BlindReviewStore):
             if self.kind == "occlusion":
                 row["first_event_frame"] = Path(evidence["frames"][evidence["start"]]).stem
                 row["last_event_frame"] = Path(evidence["frames"][evidence["end"]]).stem
+        return rows
+
+    def export(self):
+        rows = self.finalized_rows()
         path = self.directory / "labels.csv"
         write_csv(path, list(rows[0]), rows)
-        receipt = {**self.metadata("source"), "sealed_at": sealed, "labels_sha256": digest(path)}
+        receipt = {**self.metadata("source"), "sealed_at": self.metadata("sealed_at"), "labels_sha256": digest(path)}
         write_json(self.directory / "label_receipt.json", receipt)
         return receipt
 

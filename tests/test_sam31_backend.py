@@ -24,9 +24,26 @@ from src.sam31_backend import (
     Sam31PreflightReport,
     Sam31UnavailableError,
     Sam31VideoBackend,
+    _inspect_sam3_package,
     decode_sam31_outputs,
     preflight_sam31,
 )
+
+
+def test_preflight_revision_prefers_installed_git_commit(monkeypatch):
+    import importlib.metadata
+
+    sam3 = types.ModuleType("sam3")
+    sam3.__version__ = "0.1.0"
+    builder_module = types.ModuleType("sam3.model_builder")
+    builder_module.build_sam3_predictor = lambda version="sam3.1": None
+    git_install = types.SimpleNamespace(
+        version="0.1.0", read_text=lambda name: '{"vcs_info":{"commit_id":"pinned-revision"}}',
+    )
+    monkeypatch.setitem(sys.modules, "sam3", sam3)
+    monkeypatch.setitem(sys.modules, "sam3.model_builder", builder_module)
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda name: git_install)
+    assert _inspect_sam3_package() == (True, "pinned-revision", True)
 
 FORBIDDEN_IMPORTS = {
     "src.multi_sam",

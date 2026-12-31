@@ -1,5 +1,7 @@
 # MOSEv2 multi-person and occlusion verification
 
+The first extent batch and occlusion review are now sealed. See the [verified results and Colab diagnostic handoff](MOSEV2_TRACKING_RESULTS.md).
+
 ## Frozen selection
 
 The Windows preparation matched the verified person-scope hashes and frozen prediction checkpoint. It checked the 0.51 person and 0.85 review cutoffs and matched the split, exclusion CSV and manifest on all 20 independent classification holdout IDs. It verified that every selected video includes every positive instance ID from its MOSEv2 metadata and checkpoint. The new plan is `results/mosev2_person/tracking_verification/selection.json` with SHA-256 `1bbcff30496655f79e95d2da9eeb8dfa2b9a1c747f4dee0131c343790c6dae09`.

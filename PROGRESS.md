@@ -1,5 +1,14 @@
 # Project Progress
 
+## Sealed tracking reviews and MOSEv2 Colab handoff
+
+- Verified the 61 extent labels and 18 occlusion decisions against their sealed checkpoints, CSV exports, provenance and SHA-256 receipts. Extent labels yielded 19 whole persons, 11 partially visible persons, five isolated body parts, 25 non-persons and one unresolvable.
+- Occlusion review used AI-assisted visual interpretation followed by human decisions. The export records four partial, four complete, two exit and re-entry, six annotation or mask errors, and two unclear. One sealed complete decision has an explicitly ambiguous note and is excluded from the seven-event confirmed subset.
+- Exported 117 tracking-eligible instances across 93 videos after excluding the eight reserved evaluation videos. The 20 independent classification holdout videos remain excluded. Kept the earlier sealed category labels and new extent provenance separate.
+- Prepared the Colab GPU notebook and RGB-only transfer for three diagnostic clips. The 20,407,182-byte ZIP contains 72 JPEGs and their hashes. Verified bundle extraction and tracker input order, passed 23 MOSEv2 and 53 tracker tests, and skipped the opt-in GPU test. Live GPU execution is pending.
+
+See [verified reviews, derived manifests and Colab instructions](docs/MOSEV2_TRACKING_RESULTS.md).
+
 ## Multi-person extent and occlusion verification
 
 - Froze the 43 eligible videos and all 248 annotated objects. Batch 1 has 10 videos and 61 objects. Nine objects across the full selection already have a sealed category label and still need a separate extent decision.
