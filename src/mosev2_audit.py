@@ -39,6 +39,7 @@ class BlindReviewStore:
     schema = SCHEMA
     count_key = "audit_targets"
     collection = "audit"
+    categories = LABELS
 
     def __init__(self, directory, *, create=False, read_only=False):
         self.directory = directory
@@ -86,7 +87,7 @@ class BlindReviewStore:
         return row
 
     def save_label(self, item, category, reviewer, note, revision):
-        if category not in LABELS or not reviewer.strip() or len(note) > 500:
+        if category not in self.categories or not reviewer.strip() or len(note) > 500:
             raise ValueError("Provide a label and reviewer ID. Notes are limited to 500 characters.")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")

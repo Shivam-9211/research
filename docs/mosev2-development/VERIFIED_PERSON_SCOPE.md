@@ -81,6 +81,8 @@ Three co-visible videos give little coverage for multi-person identity switches.
 2. For hard examples and recall, take a separate blind tranche from the 2,576 unreviewed uncertain predicted non-persons, starting with existing frame-disagreement ranks near 0.51. Retain a smaller predicted-person tranche for false-positive checks. Batch 1 recovered 12 missed humans from 50 predicted non-persons and confirmed nine from 50 predicted persons. Use those observations to prioritize review, without projecting yield to future batches.
 3. For an occlusion study, take a small spread of gap lengths and area dips from several videos and have a reviewer inspect full frames before, during and after each interval. Record partial and complete occlusion separately from exit/re-entry, missing mask evidence and unclear cases. Screen for whole-person extent and annotate or account for missing people before multi-target scoring. Reserve distinct videos for subsequent evaluation and keep the 20 existing holdout videos excluded from fitting and training selection.
 
+The frozen video batches, occlusion sample and screened smoke clips are available in the [tracking verification stage](../MOSEV2_TRACKING_VERIFICATION.md).
+
 ## Reproduce the local exports
 
 ```powershell

@@ -1,5 +1,14 @@
 # Project Progress
 
+## Multi-person extent and occlusion verification
+
+- Froze the 43 eligible videos and all 248 annotated objects. Batch 1 has 10 videos and 61 objects. Nine objects across the full selection already have a sealed category label and still need a separate extent decision.
+- Prepared separate SQLite-backed reviews for person extent and 18 sampled visibility events. The event review presents every consecutive annotated frame in the selected window. Read-only checks displayed real evidence in both interfaces and preserved the frozen plan and previous labels.
+- Screened three 24-frame clips using RGB and indexed-mask overlays. Reserved eight other videos for future tracking evaluation. All 20 classification holdout videos are excluded. The Windows GPU preflight remains blocked by the CPU PyTorch installation and missing SAM dependencies and checkpoint.
+- Passed 19 MOSEv2 tests and 52 tracker tests. The opt-in live GPU smoke test was skipped.
+
+See [review commands, selection provenance and the GPU smoke plan](docs/MOSEV2_TRACKING_VERIFICATION.md).
+
 ## Sealed uncertainty batch and verified person-track inventory
 
 - Verified all 100 blind batch labels against the sealed checkpoint and exported SHA-256. Frozen CLIP comparison found 9 TP, 35 TN, 33 FP, 12 FN and 11 unresolvable targets. The review recovered 12 missed person labels in 12 videos. Inspected two representative views of each of the 45 errors and 11 unresolvable cases.
